@@ -13,10 +13,10 @@ import re
 from types import SimpleNamespace
 
 # Reasoning effort for full interpretation calls (scoped calls keep config.EFFORT).
-# "medium" on every full call recovered some team-contributed Basic cases (Diana's 66da34c)
-# but roughly doubles reasoning cost on the leaderboard's expensive path.
-# None = first full call stays at config.EFFORT (low); repairs use REPAIR_CALL_EFFORT.
-FULL_CALL_EFFORT = None
+# "medium" on full calls recovered team-contributed Basic cases (Diana's 66da34c) and
+# pairs with compact_full_request: smaller payloads, still enough reasoning on unseen wording.
+# None would keep config.EFFORT (low) on the first full call; repairs use REPAIR_CALL_EFFORT.
+FULL_CALL_EFFORT = "medium"
 REPAIR_CALL_EFFORT = "medium"
 
 # Expression-schema names almost unused in recorded outputs; pruning them shrinks the full-call schema.
