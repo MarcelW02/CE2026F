@@ -15,7 +15,7 @@ from types import SimpleNamespace
 # Reasoning effort for full interpretation calls and their repairs (scoped calls keep config.EFFORT).
 # "medium" recovered the team-contributed Basic cases on the leaderboard (Diana's 66da34c);
 # None keeps config.EFFORT for every call.
-FULL_CALL_EFFORT = "medium"
+FULL_CALL_EFFORT = None  # low everywhere: equal or better outcome on all 6 sets, 2-16% cheaper (5 runs, 2026-11-28)
 
 
 def interpret_with_consent_references(api, settings, instructions, payload, schema, label):
