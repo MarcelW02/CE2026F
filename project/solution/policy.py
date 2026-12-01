@@ -12,10 +12,60 @@ import json
 import re
 from types import SimpleNamespace
 
-# Reasoning effort for full interpretation calls and their repairs (scoped calls keep config.EFFORT).
-# "medium" recovered the team-contributed Basic cases on the leaderboard (Diana's 66da34c);
-# None keeps config.EFFORT for every call.
-FULL_CALL_EFFORT = "medium"
+# Reasoning effort for full interpretation calls (scoped calls keep config.EFFORT).
+# "medium" on every full call recovered some team-contributed Basic cases (Diana's 66da34c)
+# but roughly doubles reasoning cost on the leaderboard's expensive path.
+# None = first full call stays at config.EFFORT (low); repairs use REPAIR_CALL_EFFORT.
+FULL_CALL_EFFORT = None
+REPAIR_CALL_EFFORT = "medium"
+
+# Expression-schema names almost unused in recorded outputs; pruning them shrinks the full-call schema.
+UNUSED_FIELDS = ("held_at", "confirmed_at", "status", "change_policy", "cancel_fee_usd", "available_from", ".id")
+UNUSED_VARIABLES = {"candidate.expires_at", "booking.expires_at", "state.total_refunds", "state.uncredited_hold_deposits",
+                    "state.retained_hold_fees", "state.total_retained_loss", "state.hotel_fee"}
+
+
+def lean_definitions(definitions, keep_booking):
+    """Drop rare expression forms/names from the schema; outputs stay valid under the full grammar."""
+    definitions = deepcopy(definitions)
+
+    def operator(branch):
+        return branch.get("properties", {}).get("op", {}).get("enum", [])
+
+    definitions["predicate"]["anyOf"] = [branch for branch in definitions["predicate"]["anyOf"]
+                                         if not {"in", "if"} & set(operator(branch))]
+    definitions["value"]["anyOf"] = [branch for branch in definitions["value"]["anyOf"]
+                                     if branch.get("type") != "array" and "if" not in operator(branch)]
+
+    def prune(node):
+        if isinstance(node, dict):
+            names = node.get("enum")
+            if names and all(isinstance(name, str) and "." in name for name in names):
+                node["enum"] = [name for name in names if not name.endswith(UNUSED_FIELDS) and name not in UNUSED_VARIABLES
+                                and (keep_booking or not name.startswith("booking."))]
+            for value in node.values():
+                prune(value)
+        elif isinstance(node, list):
+            for value in node:
+                prune(value)
+
+    prune(definitions)
+    return definitions
+
+
+def compact_full_request(instructions, payload, schema):
+    """Full fallback with scoped-style compact instructions, lean schema and trimmed offers."""
+    if not instructions.startswith(CONTRACT_INSTRUCTIONS) or "$defs" not in schema:
+        return instructions, payload, schema
+    properties = schema["properties"]
+    keys = [key for key in ("budget_limit", "arrival_deadline", "refund_groups") if key in properties]
+    fact_props = properties.get("facts", {}).get("properties", {})
+    fact_keys = [key for key in ("consent", *FACT_ORDER) if key in fact_props]
+    instructions = scoped_instructions(instructions, keys, fact_keys, complete=True)
+    schema = dict(schema, **{"$defs": lean_definitions(schema["$defs"], keep_booking=True)})
+    payload = dict(payload, offers=[{key: offer[key] for key in OFFER_KEYS if key in offer}
+                                    for offer in payload["offers"]])
+    return instructions, payload, schema
 
 
 def interpret_with_consent_references(api, settings, instructions, payload, schema, label):
@@ -24,6 +74,7 @@ def interpret_with_consent_references(api, settings, instructions, payload, sche
     observation = {key: payload["observation"][key]
                    for key in ("virtual_minute", "tier", "notices", "operational_sources")}
     payload = dict(payload, observation=observation)
+    instructions, payload, schema = compact_full_request(instructions, payload, schema)
     notices = payload["observation"]["notices"]
     # shortcut: alias the standard consent format, extend coverage if other formats cause copying errors.
     token_pattern = r"\bconsent-[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b"
@@ -668,7 +719,8 @@ def read_local_facts(request, documents, carriers=()):
     return facts, asks
 
 
-def scoped_instructions(instructions, keys, fact_keys):
+def scoped_instructions(instructions, keys, fact_keys, complete=False):
+    """Trim instructions to requested keys. complete=True = full fallback (no 'already compiled' note)."""
     if not instructions.startswith(CONTRACT_INSTRUCTIONS):
         return instructions
     intro, rest = CONTRACT_INSTRUCTIONS.split("\n\nOutput object keys:\n", 1)
@@ -680,8 +732,10 @@ def scoped_instructions(instructions, keys, fact_keys):
         parts.append(ceiling)
     if keys:
         parts += [language, rules.rstrip("\n")]
-    return ("\n\n".join(parts) + "\nThis request asks only for the keys in its schema; every other field is "
-            "already compiled, and unrelated documents and offers are omitted." + instructions[len(CONTRACT_INSTRUCTIONS):])
+    scope_note = ("" if complete else
+                  "\nThis request asks only for the keys in its schema; every other field is "
+                  "already compiled, and unrelated documents and offers are omitted.")
+    return ("\n\n".join(parts) + scope_note + instructions[len(CONTRACT_INSTRUCTIONS):])
 
 
 AMENDMENT_BOILERPLATE = re.compile(
@@ -1031,7 +1085,8 @@ def solve(world, api, config, route_fn):
                 result, full = full_interpretation(settings, instructions, payload, schema, label), True
             if full and (error := expression_problem(result, offers)):
                 # One bounded repair of a content mistake, naming the validator's objection.
-                result = full_interpretation(settings, instructions + LIMITS_NOTE.format(error=error), payload, schema,
+                repair = dict(settings, effort=REPAIR_CALL_EFFORT) if REPAIR_CALL_EFFORT else settings
+                result = full_interpretation(repair, instructions + LIMITS_NOTE.format(error=error), payload, schema,
                                              dict(label, attempt="limits_repair"))
                 if ((error := expression_problem(result, offers))
                         and expression_problem(deduplicated_groups(result, offers), offers)):
