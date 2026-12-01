@@ -52,6 +52,35 @@ def interpret_with_consent_references(api, settings, instructions, payload, sche
     return dict(response, facts=dict(facts, consent=codes.get(reference, selected)))
 
 
+NOT_OCCURRED = re.compile(r"\b(?:on time|did not (?:happen|occur|come true)|has not (?:happened|occurred)|no delay|not occurred)\b", re.IGNORECASE)
+OBSERVED_WORDS = re.compile(r"\b(?:observed|actual|final|confirms?|confirmed|realized|realised)\b", re.IGNORECASE)
+
+
+def tolerant_observed_modes(forecast_text, event_text):
+    """Delays per mode from a standalone observed-operations document, accepted only when the notice agrees."""
+    pairs = re.findall(r"\b(flight|train|coach) delay (\d+) minutes?\b", forecast_text)
+    if not pairs or len({mode for mode, _ in pairs}) != len(pairs) or not OBSERVED_WORDS.search(forecast_text):
+        return None
+    if re.search(r"\b(?:possible|could|may|might|expected|uncertain|probab\w*|forecast delay|if)\b", re.sub(r"resolves the forecast", "", forecast_text), re.IGNORECASE):
+        return None
+    if not OBSERVED_WORDS.search(event_text) and not NOT_OCCURRED.search(event_text):
+        return None
+    cleaned = re.sub(r"(?:virtual )?minute \d+", "", event_text)
+    numbers = [int(n) for n in re.findall(r"\b(\d+)(?:-| )minutes?\b", cleaned)]
+    delays = {mode: int(value) for mode, value in pairs}
+    for mode, delay in delays.items():
+        if delay > 0 and delay not in numbers:
+            return None
+        if delay == 0 and not (0 in numbers or NOT_OCCURRED.search(event_text)):
+            return None
+    if sorted(n for n in numbers if n) != sorted(v for v in delays.values() if v):
+        return None
+    mentioned = set(re.findall(r"\b(flight|train|coach)\b", cleaned))
+    if not mentioned <= set(delays):
+        return None
+    return delays
+
+
 def resolve_observed_weather(payload, previous_packet):
     if previous_packet is None or not payload.get("previous"):
         return None
@@ -96,14 +125,19 @@ def resolve_observed_weather(payload, previous_packet):
         r"Sheltered services retain their original arrival times\.",
         event["text"],
     )
-    if not report or not notice:
-        return None
-    minute, mode, delay = report.groups()
-    if int(minute) != event["at"] or notice.groups() != (delay, mode):
-        return None
+    if report and notice:
+        minute, mode, delay = report.groups()
+        if int(minute) != event["at"] or notice.groups() != (delay, mode):
+            return None
+        delays = {mode: int(delay)}
+    else:
+        delays = tolerant_observed_modes(forecast["text"], event["text"])
+        if not delays:
+            return None
     facts = deepcopy(previous["facts"])
-    facts["weather"][mode] = int(delay)
-    facts["forecasts"] = [row for row in facts["forecasts"] if row["mode"] != mode]
+    for mode, delay in delays.items():
+        facts["weather"][mode] = delay
+    facts["forecasts"] = [row for row in facts["forecasts"] if row["mode"] not in delays]
     return {
         "budget_limit": previous["budget_limit"],
         "arrival_deadline": previous["arrival_deadline"],
@@ -650,6 +684,23 @@ def scoped_instructions(instructions, keys, fact_keys):
             "already compiled, and unrelated documents and offers are omitted." + instructions[len(CONTRACT_INSTRUCTIONS):])
 
 
+AMENDMENT_BOILERPLATE = re.compile(
+    r"[^.]*\bunchanged unless separately amended\.|[^.]*\breplacement ceiling, not an extra amount[^.]*\.|"
+    r"[^.]*\bearlier deadline is replaced\.|[^.]*\bKeep step-free access and all other current outbound conditions\.|"
+    r"\bstep-free\b", re.IGNORECASE)
+TRAVELER_WORDS = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*|carrier\w*|avoid\w*|approv\w*|consent|code|"
+                            r"profile|colleague|hotel|waiver|bulletin|transfer)\b", re.IGNORECASE)
+
+
+def amendment_text(text):
+    return AMENDMENT_BOILERPLATE.sub(" ", text)
+
+
+def tolerant_amendment(key, text):
+    stripped = amendment_text(text)
+    return tolerant_amount(stripped) if key == "budget_limit" else tolerant_clock(stripped)
+
+
 def compile_partially(api, settings, instructions, payload, label, previous_packet):
     """Compile recognized or unchanged fields locally and ask the model only for the rest."""
     notices = payload["observation"]["notices"]
@@ -698,7 +749,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
         if updates:
             if not changed:
                 return None
-            asks.update(TRAVELER_FACTS)
+            if TRAVELER_WORDS.search(updates) or "traveler-profile" in changed:
+                asks.update(TRAVELER_FACTS)
             asks.update(key for key, pattern in NOTICE_TOPICS if re.search(pattern, updates, re.IGNORECASE))
         if any(notice["kind"] != "user_update" for notice in new) or "weather-forecast" in changed:
             asks.update(WEATHER_FACTS)
@@ -706,6 +758,9 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             if source_id in changed or sources[key] != old_sources.get(key):
                 asks.add(key)
             contract[key] = previous[key]
+            if key in asks and source_id in documents and (value := tolerant_amendment(key, documents[source_id]["text"])) is not None:
+                contract[key] = value
+                asks.discard(key)
         if "traveler-profile" in changed:
             asks.update(TRAVELER_FACTS)
         if "transport-guide" in changed:
@@ -870,6 +925,37 @@ def expression_problem(result, offers):
     return None
 
 
+def _variables(node):
+    if isinstance(node, dict):
+        found = {node["var"]} if isinstance(node.get("var"), str) else set()
+        for value in node.values():
+            found |= _variables(value)
+        return found
+    if isinstance(node, list):
+        return set().union(*[_variables(value) for value in node]) if node else set()
+    return set()
+
+
+def drop_hold_expiry_conjuncts(node):
+    """The holds pool already contains only live holds, so a model-written `item.expires_at` vs `state.now`
+    comparison inside it is redundant and, when inverted, makes a promised full refund unreachable."""
+    if isinstance(node, list):
+        return [drop_hold_expiry_conjuncts(value) for value in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: drop_hold_expiry_conjuncts(value) for key, value in node.items()}
+    if node.get("op") in ("exists", "minimum") and node.get("pool") == "holds" and isinstance(node.get("where"), dict):
+        where = node["where"]
+        if where.get("op") == "and":
+            kept = [arg for arg in where["args"]
+                    if not (isinstance(arg, dict) and arg.get("op") in ("le", "lt", "ge", "gt")
+                            and _variables(arg) == {"item.expires_at", "state.now"})]
+            if len(kept) != len(where["args"]):
+                node["where"] = kept[0] if len(kept) == 1 else {"op": "and", "args": kept} if kept else \
+                    {"op": "eq", "left": 1, "right": 1}
+    return node
+
+
 def deduplicated_groups(result, offers):
     """Last resort after the repair: each observed offer in its first group only, unknown IDs dropped, and any
     omitted offer treated as locked (null: no refund), the most conservative reading of an unread term."""
@@ -955,6 +1041,8 @@ def solve(world, api, config, route_fn):
                                                  dict(label, attempt="limits_repair_2"))
                 if expression_problem(result, offers) and not expression_problem(deduplicated_groups(result, offers), offers):
                     result = deduplicated_groups(result, offers)
+            if result.get("refund_groups"):
+                result = dict(result, refund_groups=drop_hold_expiry_conjuncts(result["refund_groups"]))
             previous_packet = payload
             return result
 
