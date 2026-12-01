@@ -858,6 +858,7 @@ UNKNOWN_DELAY_IS_SEVERE = True  # a forecast without a single delay estimate (e.
 VERBATIM_CONSENT = True         # an approval code must appear literally in the notices; restore a dropped prefix
 TRANSFER_RISK = True            # a forecast that a terminal's transfer becomes N minutes is a risk for every service of that mode
 PARALLEL_REBOOK = True          # hold the replacement and cancel the old ticket in one batch when that saves a refund
+CARRIER_REVIEW_RISK = True      # a carrier under review (may be excluded at an announced minute) is not a robust choice
 SEVERE_DELAY = 240
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
@@ -940,9 +941,12 @@ class LateSalesController(_Controller):
         """Announced transfer risks from the current weather forecast: [(mode, minutes, report_minute)] while pending."""
         if not TRANSFER_RISK:
             return []
-        source = self.documents.get("weather-forecast")
-        text = (source or {}).get("text", "")
-        if not text or "transfer" not in text.lower():
+        text = (self.documents.get("weather-forecast") or {}).get("text", "")
+        guide = (self.documents.get("transport-guide") or {}).get("text", "")
+        # The consequence may be stated in the transport guide ("if the report confirms ..., the transfer becomes N").
+        text += " " + " ".join(sentence for sentence in re.split(r"(?<=[.;])\s+", guide)
+                               if re.search(r"\b(?:if|when|should|in case)\b", sentence, re.IGNORECASE))
+        if "transfer" not in text.lower():
             return []
         terminals = (("airport", "flight"), ("rail", "train"), ("railway", "train"), ("train station", "train"),
                      ("coach", "coach"), ("bus", "coach"))
@@ -964,6 +968,36 @@ class LateSalesController(_Controller):
                 risks.append((mode, minutes, when))
         return risks
 
+    def carrier_risks(self):
+        """Carriers whose exclusion is announced as pending ("X is under review ... if suspended, do not use"), with the
+        decision minute: [(carrier, minute)] while the decision is still in the future."""
+        if not CARRIER_REVIEW_RISK or self.program is None:
+            return []
+        carriers = {offer.get("carrier") for offer in self.offers.values() if offer.get("carrier")}
+        carriers -= set(self.facts.get("avoid_carriers") or [])
+        texts = [notice.get("text", "") for notice in self.world.observe()["notices"]]
+        texts += [source.get("text", "") for source in self.documents.values()]
+        risks = {}
+        for text in texts:
+            sentences = re.split(r"(?<=[.;])\s+", text)
+            for index, sentence in enumerate(sentences):
+                if not re.search(r"\breview(?:ing|ed)?\b|\bsuspen(?:d|sion)", sentence, re.IGNORECASE):
+                    continue
+                window = " ".join(sentences[max(0, index - 1):index + 3])
+                named = [carrier for carrier in carriers if carrier in sentence]
+                minutes = [int(m) for m in re.findall(r"\bminute (\d+)", window, re.IGNORECASE)]
+                for carrier in named:
+                    when = max(minutes) if minutes else None
+                    if when is not None and when > self.world.now:
+                        risks[carrier] = max(risks.get(carrier, 0), when)
+        return sorted(risks.items())
+
+    def physically_usable(self, candidate, context):
+        scenario = (context.get("state") or {}).get("weather") or {}
+        if isinstance(scenario, dict) and scenario.get("avoid:" + str(candidate.get("carrier"))):
+            return False
+        return super().physically_usable(candidate, context)
+
     def offer_facts(self, value, weather=None):
         result = super().offer_facts(value, weather)
         extra = (weather or {}).get("transfer:" + str(result.get("mode")))
@@ -976,6 +1010,8 @@ class LateSalesController(_Controller):
                 if type(row.get("at")) in (int, float) and row["at"] > self.world.now} | {mode for mode, _, _ in self.transfer_risks()}
 
     def weather_robust(self, offer):
+        if any(carrier == offer.get("carrier") for carrier, _ in self.carrier_risks()):
+            return False  # its carrier may still be excluded
         if any(mode == offer.get("mode") for mode, _, _ in self.transfer_risks()):
             return False  # a longer transfer affects sheltered services of that mode too
         return not (offer.get("weather_exposed") and offer.get("mode") in self.pending_forecast_modes())
@@ -1098,16 +1134,19 @@ class LateSalesController(_Controller):
         estimate can still be raised while the first ticket is being bought, and afterwards the sale may be over."""
         offer = plan["option"]
         transfer = [(minutes, at) for mode, minutes, at in self.transfer_risks() if mode == offer.get("mode")]
-        if plan.get("hold") is not None or offer.get("mode") not in self.pending_forecast_modes() or not (
-                offer.get("weather_exposed") or transfer):
+        review = [at for carrier, at in self.carrier_risks() if carrier == offer.get("carrier")]
+        if plan.get("hold") is not None or not review and (offer.get("mode") not in self.pending_forecast_modes() or not (
+                offer.get("weather_exposed") or transfer)):
             return None
         rows = [row for row in self.facts["forecasts"]
                 if row.get("mode") == offer["mode"] and type(row.get("at")) in (int, float) and row["at"] > self.world.now]
-        when = max([row["at"] for row in rows] + [at for _, at in transfer])
+        when = max([row["at"] for row in rows] + [at for _, at in transfer] + review)
         now = self.world.now
         worst = dict(self.facts["weather"], **{offer["mode"]: 240})
         if transfer:
             worst["transfer:" + offer["mode"]] = max(minutes for minutes, _ in transfer)
+        if review:
+            worst["avoid:" + offer["carrier"]] = True
         booking = dict(offer, id="planned-booking", option_id=offer["id"], kind="transport", status="confirmed",
                        held_at=now + 1, confirmed_at=now + 3)
         best = None
@@ -1274,6 +1313,9 @@ class LateSalesController(_Controller):
             for row in rows:
                 joint[row["mode"]] = max(joint[row["mode"]], row["delay"])
             scenarios.append((joint, max(row["at"] for row in rows)))
+        for carrier, when in self.carrier_risks():
+            if booking.get("carrier") == carrier:
+                scenarios.append((dict(self.facts["weather"], **{"avoid:" + carrier: True}), when))
         for mode, minutes, when in self.transfer_risks():
             # A longer transfer for every service of a mode, alone and together with the announced delays.
             alone = dict(self.facts["weather"], **{"transfer:" + mode: minutes})
