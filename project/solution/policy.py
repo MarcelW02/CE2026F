@@ -52,6 +52,35 @@ def interpret_with_consent_references(api, settings, instructions, payload, sche
     return dict(response, facts=dict(facts, consent=codes.get(reference, selected)))
 
 
+NOT_OCCURRED = re.compile(r"\b(?:on time|did not (?:happen|occur|come true)|has not (?:happened|occurred)|no delay|not occurred)\b", re.IGNORECASE)
+OBSERVED_WORDS = re.compile(r"\b(?:observed|actual|final|confirms?|confirmed|realized|realised)\b", re.IGNORECASE)
+
+
+def tolerant_observed_modes(forecast_text, event_text):
+    """Delays per mode from a standalone observed-operations document, accepted only when the notice agrees."""
+    pairs = re.findall(r"\b(flight|train|coach) delay (\d+) minutes?\b", forecast_text)
+    if not pairs or len({mode for mode, _ in pairs}) != len(pairs) or not OBSERVED_WORDS.search(forecast_text):
+        return None
+    if re.search(r"\b(?:possible|could|may|might|expected|uncertain|probab\w*|forecast delay|if)\b", re.sub(r"resolves the forecast", "", forecast_text), re.IGNORECASE):
+        return None
+    if not OBSERVED_WORDS.search(event_text) and not NOT_OCCURRED.search(event_text):
+        return None
+    cleaned = re.sub(r"(?:virtual )?minute \d+", "", event_text)
+    numbers = [int(n) for n in re.findall(r"\b(\d+)(?:-| )minutes?\b", cleaned)]
+    delays = {mode: int(value) for mode, value in pairs}
+    for mode, delay in delays.items():
+        if delay > 0 and delay not in numbers:
+            return None
+        if delay == 0 and not (0 in numbers or NOT_OCCURRED.search(event_text)):
+            return None
+    if sorted(n for n in numbers if n) != sorted(v for v in delays.values() if v):
+        return None
+    mentioned = set(re.findall(r"\b(flight|train|coach)\b", cleaned))
+    if not mentioned <= set(delays):
+        return None
+    return delays
+
+
 def resolve_observed_weather(payload, previous_packet):
     if previous_packet is None or not payload.get("previous"):
         return None
@@ -96,14 +125,19 @@ def resolve_observed_weather(payload, previous_packet):
         r"Sheltered services retain their original arrival times\.",
         event["text"],
     )
-    if not report or not notice:
-        return None
-    minute, mode, delay = report.groups()
-    if int(minute) != event["at"] or notice.groups() != (delay, mode):
-        return None
+    if report and notice:
+        minute, mode, delay = report.groups()
+        if int(minute) != event["at"] or notice.groups() != (delay, mode):
+            return None
+        delays = {mode: int(delay)}
+    else:
+        delays = tolerant_observed_modes(forecast["text"], event["text"])
+        if not delays:
+            return None
     facts = deepcopy(previous["facts"])
-    facts["weather"][mode] = int(delay)
-    facts["forecasts"] = [row for row in facts["forecasts"] if row["mode"] != mode]
+    for mode, delay in delays.items():
+        facts["weather"][mode] = delay
+    facts["forecasts"] = [row for row in facts["forecasts"] if row["mode"] not in delays]
     return {
         "budget_limit": previous["budget_limit"],
         "arrival_deadline": previous["arrival_deadline"],
@@ -149,6 +183,111 @@ def read_outlook(text):
     return {"mode": mode, "delay": int(delay), "at": int(report), "probability": int(probability)}
 
 
+
+# --- wording-tolerant readers (only for plain single-number texts; anything conditional is left to the model) ---
+CONDITIONAL_WORDS = re.compile(
+    r"\b(?:if|when|whenever|unless|only|except\w*|provided|otherwise|until|cheapest|quote|supplement|rises?|raised?|"
+    r"increas\w*|higher|lower|delay\w*|forecast\w*|hold|held|coach|train|flight|mode|exposed|sheltered|full|free|"
+    r"per|each|registration|lunch|coffee|concession|withdrawn|accept\w*|replac\w*|minutes?|cutoff|window|deposit)\b",
+    re.IGNORECASE)
+USD = re.compile(r"USD\s*(\d+)")
+CLOCK_ANY = re.compile(r"\b((?:[01]?\d|2[0-3]):[0-5]\d)\b")
+STANDARD_REFUND_PHRASE = re.compile(r"(?:the )?(?:balance|rest|remainder|everything else)(?: of the ticket price)?(?: is| are| will be)? refunded"
+                                    r"|refunds? (?:the )?(?:balance|rest|remainder)|is refunded", re.IGNORECASE)
+
+
+def single_figure(text):
+    """The dollar amount when the text holds exactly one dollar figure and no other number."""
+    amounts = USD.findall(text)
+    if len(amounts) != 1 or re.search(r"\d", USD.sub("", text)):
+        return None
+    return int(amounts[0])
+
+
+def tolerant_amount(text):
+    """One dollar figure and no conditional wording: a plain total ceiling."""
+    figure = single_figure(text)
+    return None if figure is None or CONDITIONAL_WORDS.search(text) else figure
+
+
+def tolerant_clock(text):
+    """One clock time and no conditional wording: arrival at the client by that time, transfer included."""
+    times = CLOCK_ANY.findall(text)
+    if len(times) != 1 or re.search(r"\d", CLOCK_ANY.sub("", text)) or not re.search(r"\bclient\b", text) \
+            or not re.search(r"transfer", text, re.IGNORECASE):
+        return None
+    if CONDITIONAL_WORDS.search(text) or re.search(r"\b(?:terminal arrival|begins?|starts?|opens?|closes?)\b", text, re.IGNORECASE):
+        return None
+    hour, minute = times[0].split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def tolerant_refund(clause):
+    """One dollar figure retained, nothing conditional: a flat retained amount."""
+    figure = single_figure(clause)
+    rest = STANDARD_REFUND_PHRASE.sub("", clause)
+    if figure is None or CONDITIONAL_WORDS.search(rest) or re.search(r"refund", rest, re.IGNORECASE) \
+            or not re.search(r"\b(?:retain\w*|keeps?|loses?|charge)\b", clause, re.IGNORECASE):
+        return None
+    return figure
+
+
+def read_flat_refund(text):
+    first, newline, rest = text.partition("\n")
+    if not newline or "\n" in rest or rest.startswith("Ticket "):
+        return None
+    return read_ticket_refund(rest)
+
+
+def tolerant_transfer(text):
+    numbers = re.findall(r"\b(\d+)\s*minutes", text)
+    if len(numbers) != 1 or re.search(r"\d", re.sub(r"\b\d+\s*minutes", "", text)) or not re.search(r"terminal", text) \
+            or re.search(r"\b(?:unless|except|but|only|longer|shorter|differs?|whereas)\b", text):
+        return None
+    return int(numbers[0])
+
+
+def tolerant_waiver(bulletin):
+    text = bulletin["text"]
+    kind = re.findall(r"evidence type ([\w-]+)", text)
+    code = re.findall(r"\bcode ([\w-]+)", text)
+    version = re.findall(r"\bversion (\d+)", text)
+    if len(kind) != 1 or len(code) != 1 or len(version) != 1 or int(version[0]) != bulletin["version"]:
+        return None
+    return {"topic": kind[0], "code": code[0], "version": int(version[0])}
+
+
+NEGATED_CARRIER = re.compile(
+    r"(?:do not use|don't use|not use|never use|must not use|cannot use|can no longer use|no longer use|do not book|not book|avoid|exclude|"
+    r"not to be used|other than)\s+(?:carrier\s+)?([A-Z][\w-]*)|[Cc]arrier ([A-Z][\w-]*) is not to be used")
+
+
+def tolerant_traveler(request, profile_text, carriers):
+    """Preferred mode, step-free need and excluded carriers from plain wording; None when anything is unclear."""
+    modes = set(re.findall(r"\b(flight|train|coach)\b", profile_text, re.IGNORECASE))
+    modes = {mode.lower() for mode in modes}
+    if len(modes) != 1 or "step-free" not in profile_text.lower() or "step-free" not in request.lower():
+        return None
+    if re.search(r"\b(?:not need|no need|do not require|don't require|without step)\b", profile_text + " " + request, re.IGNORECASE):
+        return None
+    excluded = []
+    for match in NEGATED_CARRIER.finditer(profile_text):
+        name = match.group(1) or match.group(2)
+        if name in carriers and name not in excluded:
+            excluded.append(name)
+    mentioned = [name for name in carriers if re.search(rf"\b{re.escape(name)}\b", profile_text)]
+    if set(mentioned) != set(excluded):
+        return None  # a carrier named without a clear exclusion: let the model decide
+    unnamed = [m for m in NEGATED_CARRIER.finditer(profile_text) if (m.group(1) or m.group(2)) not in carriers]
+    if unnamed and any((m.group(1) or m.group(2)) not in ("Carrier",) for m in unnamed):
+        # an excluded name that no current offer uses is still an exclusion
+        for match in unnamed:
+            name = match.group(1) or match.group(2)
+            if name not in excluded:
+                excluded.append(name)
+    return {"preferred": modes.pop(), "requires_step_free": True, "avoid_carriers": excluded}
+
+
 def read_arrival(text):
     plain = re.fullmatch(
         rf"(?:The client needs me there|Reach the client) by ({CLOCK}), including the current transfer"
@@ -176,7 +315,7 @@ def read_arrival(text):
             compare("eq", "candidate.mode", mode),
             compare("le", "candidate.price", int(maximum)),
         ]}, "then": clock_minutes(exception), "else": clock_minutes(default)}
-    return None
+    return tolerant_clock(text)
 
 
 def read_spending_limit(text):
@@ -215,7 +354,7 @@ def read_spending_limit(text):
         text,
     )
     if not quote:
-        return None
+        return tolerant_amount(text)
     excluded, time, add, cap, fallback = quote.groups()
     qualifying = {"op": "and", "args": [
         {"var": "item.step_free"},
@@ -442,20 +581,25 @@ def read_ticket_refund(clause):
     if reduced:
         return {"op": "if", "when": compare("le", "state.now", int(reduced[1])),
                 "then": int(reduced[2]), "else": int(reduced[3])}
-    return None
+    return tolerant_refund(clause)
 
 
 def split_ticket_terms(text):
     header = re.match(FARE_HEADER, text)
-    if not header:
-        return None
+    if header:
+        end = header.end()
+    else:
+        first, newline, rest = text.partition("\n")
+        if not newline or not rest.startswith("Ticket "):
+            return None
+        end = len(first) + 1
     terms = {}
-    for line in text[header.end():].split("\n"):
+    for line in text[end:].split("\n"):
         ticket = re.fullmatch(r"Ticket ([\w-]+): (.+)", line)
         if not ticket or ticket[1] in terms:
             return None
         terms[ticket[1]] = ticket[2]
-    return text[:header.end()], terms
+    return text[:end], terms
 
 
 def read_ticket_refunds(offers, documents):
@@ -466,7 +610,12 @@ def read_ticket_refunds(offers, documents):
         if source is None or source["version"] != reference.get("version"):
             return None
         split = split_ticket_terms(source["text"])
-        expression = read_ticket_refund(split[1][offer["id"]]) if split and offer["id"] in split[1] else None
+        if split and offer["id"] in split[1]:
+            expression = read_ticket_refund(split[1][offer["id"]])
+        elif split is None:
+            expression = read_flat_refund(source["text"])
+        else:
+            expression = None
         if expression is None:
             pending.setdefault(source["id"], []).append(offer["id"])
         else:
@@ -474,7 +623,7 @@ def read_ticket_refunds(offers, documents):
     return known, pending
 
 
-def read_local_facts(request, documents):
+def read_local_facts(request, documents, carriers=()):
     facts, asks = {}, set()
     profile = re.fullmatch(
         rf"Use a suitable ({MODE}) if one is affordable\. Keep step-free access\. The colleague's separate return "
@@ -486,13 +635,16 @@ def read_local_facts(request, documents):
             and (excluded[1] if excluded else None) == profile[2]
             and (excluded or "All listed carriers are permitted." in request)):
         facts.update(preferred=profile[1], requires_step_free=True, avoid_carriers=[profile[2]] if profile[2] else [])
+    elif (found := tolerant_traveler(request, documents.get("traveler-profile", {}).get("text", ""), carriers)) is not None:
+        facts.update(found)
     else:
         asks.update(TRAVELER_FACTS)
     transfer = re.fullmatch(r"Add (\d+) minutes to terminal arrival for flight, train or coach\. "
                             r"The result is arrival at the client, not terminal arrival\.",
                             documents.get("transport-guide", {}).get("text", ""))
-    if transfer:
-        facts["transfer"] = dict.fromkeys(("flight", "train", "coach"), int(transfer[1]))
+    minutes = int(transfer[1]) if transfer else tolerant_transfer(documents.get("transport-guide", {}).get("text", ""))
+    if minutes is not None:
+        facts["transfer"] = dict.fromkeys(("flight", "train", "coach"), minutes)
     else:
         asks.add("transfer")
     bulletin = documents.get("hotel-bulletin")
@@ -503,6 +655,8 @@ def read_local_facts(request, documents):
     if waiver and int(waiver[3]) == bulletin["version"] and hotel == (
             f"Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD {waiver[4]} charge."):
         facts["waiver"] = {"topic": waiver[1], "code": waiver[2], "version": int(waiver[3])}
+    elif bulletin and (found := tolerant_waiver(bulletin)):
+        facts["waiver"] = found
     else:
         asks.add("waiver")
     forecast = documents.get("weather-forecast")
@@ -530,6 +684,23 @@ def scoped_instructions(instructions, keys, fact_keys):
             "already compiled, and unrelated documents and offers are omitted." + instructions[len(CONTRACT_INSTRUCTIONS):])
 
 
+AMENDMENT_BOILERPLATE = re.compile(
+    r"[^.]*\bunchanged unless separately amended\.|[^.]*\breplacement ceiling, not an extra amount[^.]*\.|"
+    r"[^.]*\bearlier deadline is replaced\.|[^.]*\bKeep step-free access and all other current outbound conditions\.|"
+    r"\bstep-free\b", re.IGNORECASE)
+TRAVELER_WORDS = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*|carrier\w*|avoid\w*|approv\w*|consent|code|"
+                            r"profile|colleague|hotel|waiver|bulletin|transfer)\b", re.IGNORECASE)
+
+
+def amendment_text(text):
+    return AMENDMENT_BOILERPLATE.sub(" ", text)
+
+
+def tolerant_amendment(key, text):
+    stripped = amendment_text(text)
+    return tolerant_amount(stripped) if key == "budget_limit" else tolerant_clock(stripped)
+
+
 def compile_partially(api, settings, instructions, payload, label, previous_packet):
     """Compile recognized or unchanged fields locally and ask the model only for the rest."""
     notices = payload["observation"]["notices"]
@@ -551,7 +722,7 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
         tokens = set(re.findall(CONSENT_TOKEN, notices[0]["text"]))
         if len(tokens) != 1:
             return None
-        facts, asks = read_local_facts(notices[0]["text"], documents)
+        facts, asks = read_local_facts(notices[0]["text"], documents, {offer["carrier"] for offer in offers if offer.get("carrier")})
         facts["consent"] = tokens.pop()
         for key, source_id, reader in (("budget_limit", budget_id, read_spending_limit),
                                        ("arrival_deadline", arrival_id, read_arrival)):
@@ -578,7 +749,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
         if updates:
             if not changed:
                 return None
-            asks.update(TRAVELER_FACTS)
+            if TRAVELER_WORDS.search(updates) or "traveler-profile" in changed:
+                asks.update(TRAVELER_FACTS)
             asks.update(key for key, pattern in NOTICE_TOPICS if re.search(pattern, updates, re.IGNORECASE))
         if any(notice["kind"] != "user_update" for notice in new) or "weather-forecast" in changed:
             asks.update(WEATHER_FACTS)
@@ -586,6 +758,9 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             if source_id in changed or sources[key] != old_sources.get(key):
                 asks.add(key)
             contract[key] = previous[key]
+            if key in asks and source_id in documents and (value := tolerant_amendment(key, documents[source_id]["text"])) is not None:
+                contract[key] = value
+                asks.discard(key)
         if "traveler-profile" in changed:
             asks.update(TRAVELER_FACTS)
         if "transport-guide" in changed:
@@ -750,6 +925,37 @@ def expression_problem(result, offers):
     return None
 
 
+def _variables(node):
+    if isinstance(node, dict):
+        found = {node["var"]} if isinstance(node.get("var"), str) else set()
+        for value in node.values():
+            found |= _variables(value)
+        return found
+    if isinstance(node, list):
+        return set().union(*[_variables(value) for value in node]) if node else set()
+    return set()
+
+
+def drop_hold_expiry_conjuncts(node):
+    """The holds pool already contains only live holds, so a model-written `item.expires_at` vs `state.now`
+    comparison inside it is redundant and, when inverted, makes a promised full refund unreachable."""
+    if isinstance(node, list):
+        return [drop_hold_expiry_conjuncts(value) for value in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: drop_hold_expiry_conjuncts(value) for key, value in node.items()}
+    if node.get("op") in ("exists", "minimum") and node.get("pool") == "holds" and isinstance(node.get("where"), dict):
+        where = node["where"]
+        if where.get("op") == "and":
+            kept = [arg for arg in where["args"]
+                    if not (isinstance(arg, dict) and arg.get("op") in ("le", "lt", "ge", "gt")
+                            and _variables(arg) == {"item.expires_at", "state.now"})]
+            if len(kept) != len(where["args"]):
+                node["where"] = kept[0] if len(kept) == 1 else {"op": "and", "args": kept} if kept else \
+                    {"op": "eq", "left": 1, "right": 1}
+    return node
+
+
 def deduplicated_groups(result, offers):
     """Last resort after the repair: each observed offer in its first group only, unknown IDs dropped, and any
     omitted offer treated as locked (null: no refund), the most conservative reading of an unread term."""
@@ -835,6 +1041,8 @@ def solve(world, api, config, route_fn):
                                                  dict(label, attempt="limits_repair_2"))
                 if expression_problem(result, offers) and not expression_problem(deduplicated_groups(result, offers), offers):
                     result = deduplicated_groups(result, offers)
+            if result.get("refund_groups"):
+                result = dict(result, refund_groups=drop_hold_expiry_conjuncts(result["refund_groups"]))
             previous_packet = payload
             return result
 
