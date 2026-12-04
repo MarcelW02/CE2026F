@@ -149,7 +149,32 @@ def read_outlook(text):
     return {"mode": mode, "delay": int(delay), "at": int(report), "probability": int(probability)}
 
 
+def normalize_local_number_formats(text):
+    """Normalize equivalent USD/clock notations for strict local readers.
+
+    The existing fullmatch readers still decide whether the entire clause is
+    supported. In particular, this does not extract numbers from arbitrary
+    prose, interpret conditional rules, or bypass LLM fallback for unknown
+    wording. Do not normalize bare quantities or remove negation.
+    """
+    text = re.sub(r"\bUSD\s*\$\s*(\d+)\b", r"USD \1", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<![\w$])\$\s*(\d+)\b", r"USD \1", text)
+
+    def twelve_hour(match):
+        hour = int(match.group(1))
+        minute = match.group(2)
+        marker = match.group(3).lower()
+        if not 1 <= hour <= 12:
+            return match.group(0)
+        hour = hour % 12 + (12 if marker == "pm" else 0)
+        return f"{hour:02d}:{minute}"
+
+    return re.sub(r"(?<![\w:])(1[0-2]|0?[1-9]):([0-5]\d)\s*([ap]m)\b",
+                  twelve_hour, text, flags=re.IGNORECASE)
+
+
 def read_arrival(text):
+    text = normalize_local_number_formats(text)
     plain = re.fullmatch(
         rf"(?:The client needs me there|Reach the client) by ({CLOCK}), including the current transfer"
         r"(?: from the terminal)?\.",
@@ -180,6 +205,7 @@ def read_arrival(text):
 
 
 def read_spending_limit(text):
+    text = normalize_local_number_formats(text)
     fixed = re.fullmatch(
         rf"The approved total for this repair is USD (\d+), including retained charges and any hotel fee\. "
         rf"The later (?:{MODE}) arrival concession below does not increase this amount\.|"
@@ -430,6 +456,7 @@ def strict_object(properties):
 
 
 def read_ticket_refund(clause):
+    clause = normalize_local_number_formats(clause)
     ordinary = re.fullmatch(r"[Oo]rdinary cancellation retains USD (\d+); there is no additional exception\.", clause)
     if ordinary:
         return int(ordinary[1])
@@ -767,6 +794,38 @@ def deduplicated_groups(result, offers):
     return dict(result, refund_groups=groups)
 
 
+def collapse_identical_refund_duplicates(result, offers):
+    """Remove duplicate copies of *identical* refund rules without an LLM.
+
+    Refuse ambiguous duplicates, unknown or missing ticket IDs, malformed
+    groups, and conflicting rules. The caller must additionally confirm that
+    the framework validator accepts the normalized result.
+    """
+    expected = {offer["id"] for offer in offers}
+    seen = {}
+    groups = []
+    changed = False
+    for group in result.get("refund_groups", []):
+        if not isinstance(group, dict) or not isinstance(group.get("offer_ids"), list) or "retained" not in group:
+            return None
+        keep = []
+        for identifier in group["offer_ids"]:
+            if identifier not in expected:
+                return None
+            if identifier in seen:
+                if seen[identifier] != group["retained"]:
+                    return None
+                changed = True
+            else:
+                seen[identifier] = group["retained"]
+                keep.append(identifier)
+        if keep:
+            groups.append(dict(group, offer_ids=keep))
+    if not changed or set(seen) != expected:
+        return None
+    return dict(result, refund_groups=groups)
+
+
 class RetryIncomplete:
     """One fresh attempt when a reply is incomplete or refused (ResponseFailure), e.g. a runaway reply that hits
     max_output_tokens. Without it the exception ends the episode. Connection and budget errors still propagate."""
@@ -823,6 +882,11 @@ def solve(world, api, config, route_fn):
             if result is None or expression_problem(result, offers):
                 # An invalid local or scoped result is not planned with: the full interpreter compiles it instead.
                 result, full = full_interpretation(settings, instructions, payload, schema, label), True
+            # Deterministic repair first: identical refund IDs need no extra model call.
+            if full and expression_problem(result, offers):
+                cleaned = collapse_identical_refund_duplicates(result, offers)
+                if cleaned is not None and not expression_problem(cleaned, offers):
+                    result = cleaned
             if full and (error := expression_problem(result, offers)):
                 # One bounded repair of a content mistake, naming the validator's objection.
                 result = full_interpretation(settings, instructions + LIMITS_NOTE.format(error=error), payload, schema,
