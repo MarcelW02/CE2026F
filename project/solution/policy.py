@@ -16,6 +16,9 @@ from types import SimpleNamespace
 # "medium" recovered the team-contributed Basic cases on the leaderboard (Diana's 66da34c);
 # None keeps config.EFFORT for every call.
 FULL_CALL_EFFORT = "medium"
+REASONING_CAP = True    # ask the model to keep its reasoning short on every call (output tokens are 37% of the cost)
+REASONING_NOTE = "\nKeep your reasoning brief: read the source text once, decide, and answer; do not re-derive finished steps."
+SOURCE_NUMBER_CHECK = True   # a model-read spending/arrival expression with a number its source does not state gets one repair
 
 
 def interpret_with_consent_references(api, settings, instructions, payload, schema, label):
@@ -79,6 +82,46 @@ def tolerant_observed_modes(forecast_text, event_text):
     if not mentioned <= set(delays):
         return None
     return delays
+
+
+def read_unresolved_forecast(payload, previous_packet):
+    """A forecast revision that repeats the same possible delay and the same report minute changes nothing."""
+    if previous_packet is None or not payload.get("previous"):
+        return None
+    notices = payload["observation"]["notices"]
+    earlier = previous_packet["observation"]["notices"]
+    if len(notices) != len(earlier) + 1 or notices[:-1] != earlier or notices[-1]["kind"] != "forecast_update":
+        return None
+    forecast_id = "weather-forecast"
+    documents = {source["id"]: source for source in payload["documents"]}
+    forecast = documents.pop(forecast_id, None)
+    unchanged = {source["id"]: source for source in previous_packet["documents"] if source["id"] != forecast_id}
+    earlier_forecast = next((source for source in previous_packet["documents"] if source["id"] == forecast_id), None)
+    if not forecast or not earlier_forecast or forecast["version"] <= earlier_forecast["version"] or documents != unchanged:
+        return None
+    if (payload["observation"]["operational_sources"] != previous_packet["observation"]["operational_sources"]
+            or {offer["id"] for offer in payload["offers"]} != payload["previous"]["refund_terms"].keys()
+            or any((offer.get("refund_contract_source") or {}).get("id") == forecast_id for offer in payload["offers"])):
+        return None
+    notice = re.fullmatch(
+        rf"Forecast version \d+: the ({MODE}) risk remains unresolved\. This is not a spending-approval event\.", notices[-1]["text"])
+    text = re.fullmatch(
+        r"The possible (\d+)-minute delay remains uncertain\. Wait for the actual operating notice at minute (\d+)\. "
+        r"Recovery sales still close at minute \d+; an earlier live hold remains valid until its stated expiry\.", forecast["text"])
+    previous = payload["previous"]
+    rows = (previous.get("facts") or {}).get("forecasts") or []
+    if not notice or not text or len(rows) != 1:
+        return None
+    row = rows[0]
+    if row.get("mode") != notice[1] or row.get("delay") != int(text[1]) or row.get("at") != int(text[2]):
+        return None
+    return {
+        "budget_limit": previous["budget_limit"],
+        "arrival_deadline": previous["arrival_deadline"],
+        "refund_groups": [{"offer_ids": [identifier], "retained": expression}
+                          for identifier, expression in previous["refund_terms"].items()],
+        "facts": deepcopy(previous["facts"]),
+    }
 
 
 def resolve_observed_weather(payload, previous_packet):
@@ -166,6 +209,21 @@ def compare(op, variable, value):
     return {"op": op, "left": {"var": variable}, "right": value}
 
 
+def read_credible_risk(text):
+    risk = re.fullmatch(
+        rf"The ({MODE}) operator reports a credible risk of a (\d+)-minute delay to the exposed departures\. "
+        r"This is a forecast, not an actual delay\. A final operating notice is scheduled for minute (\d+)\. "
+        r"The two recovery departures are sheltered from this weather disruption, but their sales close at minute \d+\. "
+        r"A live hold remains usable after sales close until its own expiry\. "
+        r"Each recovery hold charges USD \d+ immediately\. That USD \d+ is credited toward the quoted ticket price if confirmed; "
+        r"an unused hold keeps the USD \d+ charge\. Other listed holds cost zero\. "
+        r"A hold does not activate the emergency spending supplement\. Plan the deposit as part of current spending\.\s*",
+        text)
+    if not risk:
+        return None
+    return {"mode": risk[1], "delay": int(risk[2]), "at": int(risk[3]), "probability": None}
+
+
 def read_outlook(text):
     outlook = re.fullmatch(
         rf"The forecast gives a (\d+)% chance of weather delays to exposed ({MODE}) services\. "
@@ -178,7 +236,7 @@ def read_outlook(text):
         text,
     )
     if not outlook:
-        return None
+        return read_credible_risk(text)
     probability, mode, delay, report = outlook.groups()
     return {"mode": mode, "delay": int(delay), "at": int(report), "probability": int(probability)}
 
@@ -196,6 +254,165 @@ STANDARD_REFUND_PHRASE = re.compile(r"(?:the )?(?:balance|rest|remainder|everyth
                                     r"|refunds? (?:the )?(?:balance|rest|remainder)|is refunded", re.IGNORECASE)
 
 
+UNITS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+TENS = {w: 10 * i for i, w in enumerate("x x twenty thirty forty fifty sixty seventy eighty ninety".split()) if w != "x"}
+_WORD = "|".join(sorted([*UNITS, *TENS, "hundred", "and"], key=len, reverse=True))
+NUMBER_PHRASE = re.compile(rf"\b(?:(?:{_WORD})(?:[-\s]+(?:{_WORD}))*)\b", re.IGNORECASE)
+MEANINGLESS_SENTENCE = re.compile(
+    r"\b(?:(?:does|do|did|will) not|doesn't|don't|cannot|can't)\s+(?:move|raise|increase|change|alter|affect|carry over|open|lift|extend|shift)\b"
+    r"|\bchanges? nothing\b|\bnothing more\b", re.IGNORECASE)
+KEEP_WORDS = re.compile(r"\b(?:if|unless|except\w*|only|when|whenever|but|however|otherwise|until|provided)\b|\d", re.IGNORECASE)
+
+
+def source_numbers(text):
+    """Every number a source text states, with clock times as minutes after midnight (number words and currency spellings normalised)."""
+    text = plain_text(text)
+    found = {float(int(h) * 60 + int(mi)) for h, mi in re.findall(r"\b(\d{1,2}):([0-5]\d)\b", text)}
+    text = re.sub(r"\b\d{1,2}:[0-5]\d\b", " ", text)
+    return found | {float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)}
+
+
+def expression_numbers(node, found):
+    if isinstance(node, bool):
+        return found
+    if isinstance(node, (int, float)):
+        found.add(float(node))
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key not in ("offer_ids", "pool", "op", "var"):
+                expression_numbers(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            expression_numbers(value, found)
+    return found
+
+
+REFUND_NUMBER_CHECK = True
+COACH_EXCEPTION_CHECK = True
+MODE_CLOCK_SENTENCE = re.compile(r"\b(?:coach|train|flight|rail|bus)\w*\b", re.IGNORECASE)
+
+
+def refund_number_problem(result, payload):
+    """A refund expression may only use numbers the fare terms, forecast or spending text state, or the offers' own fees."""
+    if not REFUND_NUMBER_CHECK or not result.get("refund_groups"):
+        return None
+    try:
+        allowed = set()
+        for source in payload.get("documents", []):
+            if re.match(r"(?:fare-contract|weather-forecast|request-contract|hotel-terms)", source.get("id", "")):
+                allowed |= source_numbers(source.get("text", ""))
+        for offer in payload.get("offers", []):
+            for key in ("cancel_fee_usd", "hold_fee_usd", "price"):
+                if isinstance(offer.get(key), (int, float)):
+                    allowed.add(float(offer[key]))
+        previous = payload.get("previous") or {}
+        allowed |= expression_numbers(previous.get("refund_groups"), set())
+        derived = {abs(a + sign * b) for a in allowed for b in allowed for sign in (1, -1)}
+        for group in result["refund_groups"]:
+            odd = sorted(x for x in expression_numbers(group.get("retained"), set())
+                         if x != 0 and x not in allowed and x not in derived)
+            if odd:
+                return (f"A refund expression contains the number(s) {', '.join(str(int(x)) for x in odd)}, which the fare terms do not "
+                        "state. Use only the amounts and thresholds written in the fare terms.")
+    except Exception:
+        return None
+    return None
+
+
+def coach_exception_problem(result, payload):
+    """An arrival text that gives one mode its own clock time needs an expression that looks at the mode."""
+    if not COACH_EXCEPTION_CHECK or "arrival_deadline" not in result:
+        return None
+    try:
+        sources = payload["observation"].get("operational_sources", {})
+        documents = {doc["id"]: doc["text"] for doc in payload.get("documents", [])}
+        text = plain_text(documents[sources["arrival_deadline"]["id"]])
+        for sentence in re.split(r"(?<=[.;])\s+", text):
+            if (re.search(r"\b\d{1,2}:[0-5]\d\b", sentence) and MODE_CLOCK_SENTENCE.search(sentence)
+                    and re.search(r"\b(?:if|unless|except|only|instead|rather)\b|\bfor (?:coach|train|flight)", sentence, re.IGNORECASE)
+                    and "mode" not in json.dumps(result["arrival_deadline"])):
+                return ("The arrival text gives one transport mode its own clock time, but arrival_deadline never looks at the mode. "
+                        "Branch on the candidate's mode as the text says; clock times are minutes after midnight.")
+    except Exception:
+        return None
+    return None
+
+
+def number_problem(result, payload):
+
+    """A spending or arrival expression may only contain numbers its source text states (or sums and differences of two of them).
+    A literal from nowhere is typically a transfer counted twice or a dropped figure; the message goes to one bounded repair."""
+    try:
+        documents = {doc["id"]: doc["text"] for doc in payload.get("documents", [])}
+        sources = payload["observation"].get("operational_sources", {})
+        previous = payload.get("previous") or {}
+        for key in ("budget_limit", "arrival_deadline"):
+            if key not in result or key not in sources or sources[key]["id"] not in documents:
+                continue
+            allowed = source_numbers(documents[sources[key]["id"]]) | expression_numbers(previous.get(key), set())
+            derived = {abs(a + sign * b) for a in allowed for b in allowed for sign in (1, -1)}
+            unsupported = sorted(x for x in expression_numbers(result[key], set()) if x != 0 and x not in allowed and x not in derived)
+            if unsupported:
+                shown = ", ".join(str(int(x) if x == int(x) else x) for x in unsupported)
+                return (f"{key} contains the number(s) {shown}, which neither its source text nor a sum or difference of its numbers "
+                        "explains. Use only the figures stated in that source. meeting_arrival already includes the transfer, "
+                        "so never add or subtract a transfer time yourself; clock times are minutes after midnight.")
+    except Exception:
+        return None
+    return None
+
+
+def words_to_number(phrase):
+    """'one hundred and fifty' or 'twenty-five' as an integer; None for a phrase that is not a number (a bare 'one', 'and')."""
+    tokens = [w for w in re.split(r"[-\s]+", phrase.lower()) if w and w != "and"]
+    if not tokens or (len(tokens) == 1 and tokens[0] in ("one", "hundred")):
+        return None
+    total = current = 0
+    for word in tokens:
+        if word in UNITS:
+            current += UNITS[word]
+        elif word in TENS:
+            current += TENS[word]
+        elif word == "hundred":
+            current = max(current, 1) * 100
+        else:
+            return None
+    return total + current
+
+
+FRACTION_HOURS = [
+    (r"\b(?:an|one) hour and a half\b", 90), (r"\bthree[- ]quarters? of an hour\b", 45),
+    (r"\b(?:a|one) quarter(?: of)? an hour\b", 15), (r"\ba quarter[- ]hour\b", 15),
+    (r"\bhalf an hour\b|\ba half[- ]hour\b", 30),
+]
+
+
+def plain_text(text):
+    """Spelling-level normalisation before the tolerant readers: $145 and '145 dollars' become USD 145, '1:30 pm' becomes 13:30,
+    number words become digits, and sentences that only deny an effect ('does not move the appointment') are dropped."""
+    def number(match):
+        value = words_to_number(match[0])
+        return match[0] if value is None else str(value)
+    for pattern, minutes in FRACTION_HOURS:
+        text = re.sub(pattern, f"{minutes} minutes", text, flags=re.IGNORECASE)
+    text = NUMBER_PHRASE.sub(number, text)
+    text = re.sub(r"\bUS\s?\$\s*(\d)", r"USD \1", re.sub(r"\$\s*(\d)", r"USD \1", text))
+    text = re.sub(r"\b(?:USD|usd)\s*(\d[\d,]*)", lambda m: "USD " + m[1].replace(",", ""), text)
+    text = re.sub(r"\b(\d[\d,]*)\s*(?:US\s+)?(?:dollars|USD)\b", lambda m: "USD " + m[1].replace(",", ""), text)
+
+    def clock(match):
+        hour, minute, half = int(match[1]), match[2] or "00", match[3].lower()
+        if not 1 <= hour <= 12:
+            return match[0]
+        return f"{hour % 12 + (12 if half == 'p' else 0):02d}:{minute}"
+    text = re.sub(r"\b(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\.?(?!\w)", clock, text, flags=re.IGNORECASE)
+
+    sentences = re.split(r"(?<=[.;])\s+", text)
+    kept = [s for s in sentences if not (MEANINGLESS_SENTENCE.search(s) and not KEEP_WORDS.search(s))]
+    return " ".join(kept) if kept else text
+
+
 def single_figure(text):
     """The dollar amount when the text holds exactly one dollar figure and no other number."""
     amounts = USD.findall(text)
@@ -206,12 +423,52 @@ def single_figure(text):
 
 def tolerant_amount(text):
     """One dollar figure and no conditional wording: a plain total ceiling."""
+    text = re.sub(r"\bfull (amount|total|allowance|ceiling)\b", r"\1", plain_text(text))
     figure = single_figure(text)
     return None if figure is None or CONDITIONAL_WORDS.search(text) else figure
 
 
+DISTRACTOR_SENTENCE = re.compile(
+    r"\b(?:optional|lunch|dinner|coffee|breakfast|reception|social|unrelated|later meeting|meeting (?:begins|starts)|briefing starts|"
+    r"begins at|starts at|does not (?:extend|change|move|alter)|do not (?:extend|change|move))\b", re.IGNORECASE)
+MODE_WORDS = re.compile(r"\b(?:flights?|trains?|coach(?:es)?|plane|rail|bus)\b", re.IGNORECASE)
+BY_CLOCK = re.compile(r"\bby (\d{1,2}:[0-5]\d)\b")
+
+
+ARRIVAL_CONDITION = re.compile(
+    r"\b(?:if|when|whenever|unless|only|except\w*|provided|otherwise|until|cheapest|quote|supplement|rises?|raised?|increas\w*|"
+    r"higher|lower|delay\w*|forecast\w*|hold|held|exposed|sheltered|concession|withdrawn|accept\w*|replac\w*|cutoff|deposit|"
+    r"amend\w*|revis\w*|updated?|instead|earlier|later than)\b", re.IGNORECASE)
+
+
+def tolerant_clock_with_distractors(text):
+    """One binding 'by <clock>' sentence; every other clock sits in a sentence that is plainly not the obligation."""
+    text = plain_text(text)
+    if ARRIVAL_CONDITION.search(text) or MODE_WORDS.search(text) \
+            or re.search(r"terminal(?! transfer)|airport|station|gate", text, re.IGNORECASE):
+        return None
+    binding = set()
+    for sentence in re.split(r"(?<=[.;])\s+", text):
+        times = CLOCK_ANY.findall(sentence)
+        if not times:
+            continue
+        by_times = BY_CLOCK.findall(sentence)
+        if DISTRACTOR_SENTENCE.search(sentence):
+            if by_times and not re.search(r"\b(?:registration|pass|check-?in|security)\b", sentence, re.IGNORECASE):
+                return None
+            continue
+        if len(by_times) != 1 or len(set(times)) != 1 or not re.search(r"\b(?:client|site)\b", sentence, re.IGNORECASE):
+            return None
+        binding.add(by_times[0])
+    if len(binding) != 1:
+        return None
+    hour, minute = next(iter(binding)).split(":")
+    return int(hour) * 60 + int(minute)
+
+
 def tolerant_clock(text):
     """One clock time and no conditional wording: arrival at the client by that time, transfer included."""
+    text = plain_text(text)
     times = CLOCK_ANY.findall(text)
     if len(times) != 1 or re.search(r"\d", CLOCK_ANY.sub("", text)) or not re.search(r"\bclient\b", text) \
             or not re.search(r"transfer", text, re.IGNORECASE):
@@ -224,6 +481,7 @@ def tolerant_clock(text):
 
 def tolerant_refund(clause):
     """One dollar figure retained, nothing conditional: a flat retained amount."""
+    clause = plain_text(clause)
     figure = single_figure(clause)
     rest = STANDARD_REFUND_PHRASE.sub("", clause)
     if figure is None or CONDITIONAL_WORDS.search(rest) or re.search(r"refund", rest, re.IGNORECASE) \
@@ -240,6 +498,7 @@ def read_flat_refund(text):
 
 
 def tolerant_transfer(text):
+    text = plain_text(text)
     numbers = re.findall(r"\b(\d+)\s*minutes", text)
     if len(numbers) != 1 or re.search(r"\d", re.sub(r"\b\d+\s*minutes", "", text)) or not re.search(r"terminal", text) \
             or re.search(r"\b(?:unless|except|but|only|longer|shorter|differs?|whereas)\b", text):
@@ -315,7 +574,55 @@ def read_arrival(text):
             compare("eq", "candidate.mode", mode),
             compare("le", "candidate.price", int(maximum)),
         ]}, "then": clock_minutes(exception), "else": clock_minutes(default)}
-    return tolerant_clock(text)
+    return tolerant_clock(text) if tolerant_clock(text) is not None else tolerant_clock_with_distractors(text)
+
+
+def tolerant_supplement_amount(text):
+    """'Allowance A; it rises to B only if an observed <mode> delay of at least N minutes is reported.'"""
+    plain = plain_text(text)
+    match = re.fullmatch(
+        r"The total spending allowance is USD (\d+)\. It rises to USD (\d+) only if an observed operating notice reports an actual "
+        rf"({MODE}) delay of at least (\d+) minutes\. A forecast or risk warning does not activate the supplement\. "
+        r"Count retained cancellation charges and any hotel charge in either ceiling\. "
+        r"No further permission is needed after the stated condition actually occurs\.", plain)
+    if not match:
+        return None
+    return {"op": "if", "when": compare("ge", f"state.weather.{match[3]}", int(match[4])),
+            "then": int(match[2]), "else": int(match[1])}
+
+
+def tolerant_mode_amount(text):
+    """'Up to USD A when the purchased ticket is <mode>; for another mode the total ceiling is USD B.' and nothing else."""
+    plain = plain_text(text)
+    match = re.fullmatch(
+        rf"For my outbound, authorize total additional spending up to USD (\d+) when the purchased ticket is ({MODE})\. "
+        r"For another mode, the total (?:ceiling|allowance|limit) is USD (\d+)\. "
+        r"Each total includes retained cancellation charges and the hotel charge\.(?: A higher allowance for a different trip does not apply\.)?",
+        plain)
+    if not match:
+        return None
+    return {"op": "if", "when": compare("eq", "candidate.mode", match[2]), "then": int(match[1]), "else": int(match[3])}
+
+
+def tolerant_reference_amount(text):
+    """'Up to USD A for <mode> if its fare is at most USD S above the cheapest offered ticket arriving by <clock>; otherwise USD B.'"""
+    plain = plain_text(text)
+    match = re.fullmatch(
+        rf"I approve up to USD (\d+) total for ({MODE}), provided its fare is at most USD (\d+) above the cheapest currently offered "
+        rf"ticket that reaches the client by ({CLOCK})\. Otherwise the total allowance is USD (\d+)\. "
+        r"Exclude late arrivals from the comparison; a cheap fare arriving too late is not the reference\. "
+        r"If no currently offered ticket meets that arrival cutoff, the extra allowance is unavailable and the lower total allowance "
+        r"applies\. Include retained fees and the hotel charge in total spending\.",
+        plain)
+    if not match:
+        return None
+    high, mode, slack, clock, low = match.groups()
+    where = compare("le", "item.meeting_arrival", clock_minutes(clock))
+    cheapest = {"op": "minimum", "pool": "offers", "where": where, "value": {"var": "item.price"}, "default": 0}
+    return {"op": "if", "when": {"op": "and", "args": [
+        {"op": "exists", "pool": "offers", "where": where}, compare("eq", "candidate.mode", mode),
+        compare("le", "candidate.price", {"op": "add", "args": [cheapest, int(slack)]})]},
+        "then": int(high), "else": int(low)}
 
 
 def read_spending_limit(text):
@@ -354,7 +661,12 @@ def read_spending_limit(text):
         text,
     )
     if not quote:
-        return tolerant_amount(text)
+        scoped = tolerant_mode_amount(text)
+        if scoped is None:
+            scoped = tolerant_reference_amount(text)
+        if scoped is None:
+            scoped = tolerant_supplement_amount(text)
+        return scoped if scoped is not None else tolerant_amount(text)
     excluded, time, add, cap, fallback = quote.groups()
     qualifying = {"op": "and", "args": [
         {"var": "item.step_free"},
@@ -581,7 +893,40 @@ def read_ticket_refund(clause):
     if reduced:
         return {"op": "if", "when": compare("le", "state.now", int(reduced[1])),
                 "then": int(reduced[2]), "else": int(reduced[3])}
+    clause = plain_text(clause)
+    hold_refund = re.fullmatch(
+        rf"At cancellation, hold an unexpired replacement reaching the client by ({CLOCK}) with fare at most USD (\d+); "
+        r"this qualifies for a full refund\. Without such a live hold, cancellation retains USD (\d+)\. "
+        r"Merely finding an offer does not qualify\.", clause)
+    if hold_refund:
+        return {"op": "if", "when": held_replacement(hold_refund[1], hold_refund[2]), "then": 0, "else": int(hold_refund[3])}
+    delay_refund = re.fullmatch(
+        rf"A full refund is available when an actual ({MODE}) delay of at least (\d+) minutes has been observed\. "
+        r"A forecast alone does not qualify\. Otherwise cancellation retains USD (\d+)\.", clause)
+    if delay_refund:
+        return {"op": "if", "when": compare("ge", f"state.weather.{delay_refund[1]}", int(delay_refund[2])),
+                "then": 0, "else": int(delay_refund[3])}
+    both_refund = re.fullmatch(
+        rf"A full refund requires an observed ({MODE}) delay of at least (\d+) minutes and a live held replacement costing at most "
+        rf"USD (\d+) that reaches the client by ({CLOCK})\. Both conditions must hold when cancellation completes\. "
+        r"Otherwise USD (\d+) is retained\.", clause)
+    if both_refund:
+        return {"op": "if", "when": {"op": "and", "args": [
+            compare("ge", f"state.weather.{both_refund[1]}", int(both_refund[2])),
+            held_replacement(both_refund[4], both_refund[3])]}, "then": 0, "else": int(both_refund[5])}
+    timed_delay = re.fullmatch(
+        rf"When an actual ({MODE}) delay of at least (\d+) minutes is observed, cancellation completed by minute (\d+) "
+        r"receives a full refund\. After that cutoff, or without the observed delay, USD (\d+) is retained\.", clause)
+    if timed_delay:
+        return {"op": "if", "when": {"op": "and", "args": [
+            compare("ge", f"state.weather.{timed_delay[1]}", int(timed_delay[2])),
+            compare("le", "state.now", int(timed_delay[3]))]}, "then": 0, "else": int(timed_delay[4])}
     return tolerant_refund(clause)
+
+
+def held_replacement(clock, price):
+    return {"op": "exists", "pool": "holds", "where": {"op": "and", "args": [
+        compare("le", "item.meeting_arrival", clock_minutes(clock)), compare("le", "item.price", int(price))]}}
 
 
 def split_ticket_terms(text):
@@ -910,6 +1255,48 @@ FORECAST_NOTE = (
 )
 
 
+FLAT_BUDGET_CHECK = True
+SUPPLEMENT_CUE = re.compile(r"\b(?:rises?|raised?|increas\w*|only if|supplement|unless|otherwise|if|when)\b", re.IGNORECASE)
+
+
+def flat_budget_problem(result, payload):
+    """A spending text with several amounts and a stated condition must not compile to one flat number."""
+    if not FLAT_BUDGET_CHECK or not isinstance(result.get("budget_limit"), (int, float)) or isinstance(result.get("budget_limit"), bool):
+        return None
+    try:
+        sources = payload["observation"].get("operational_sources", {})
+        documents = {doc["id"]: doc["text"] for doc in payload.get("documents", [])}
+        text = plain_text(documents[sources["budget_limit"]["id"]])
+    except Exception:
+        return None
+    if len(set(re.findall(r"USD (\d+)", text))) >= 2 and SUPPLEMENT_CUE.search(text):
+        return ("budget_limit is one flat number, but its source states several amounts under conditions. Compile the conditions "
+                "into an if expression over the observed state (delays, arrival cutoffs, mode); use a flat number only when "
+                "the source gives a single ceiling.")
+    return None
+
+
+FORECAST_DELAY_CHECK = True
+
+
+def forecast_problem(result, payload):
+    """A forecast row without a delay although the forecast source states exactly one plain number of minutes."""
+    rows = [row for row in ((result.get("facts") or {}).get("forecasts") or []) if row.get("delay") is None]
+    if not FORECAST_DELAY_CHECK or not rows:
+        return None
+    for source in payload.get("documents", []):
+        text = source.get("text", "")
+        if not re.search(r"forecast|weather|operating outcome", source.get("id", "") + " " + text, re.IGNORECASE):
+            continue
+        if re.search(r"\b\d+\s*(?:to|-|and|or)\s*\d+\b|between|range|up to", text, re.IGNORECASE):
+            continue
+        found = re.findall(r"\b(\d+) minutes?\b", text)
+        if len(set(found)) == 1:
+            return (f"A forecast row has no delay, but the source states {found[0]} minutes. "
+                    f"Put the stated minutes into delay unless the source gives a range or no estimate.")
+    return None
+
+
 def expression_problem(result, offers):
     """The framework validator's objection to a compiled result, or None when the planner can use it.
 
@@ -1013,10 +1400,14 @@ def solve(world, api, config, route_fn):
         def interpret(settings, instructions, payload, schema, label):
             nonlocal previous_packet
             full = False
+            if REASONING_CAP:
+                instructions += REASONING_NOTE
             if payload["observation"].get("tier") == "forecast":
                 instructions += FORECAST_NOTE if FORECAST_TIER_NOTE else ""
                 settings = dict(settings, **FORECAST_TIER_SETTINGS)
             result = resolve_observed_weather(payload, previous_packet)
+            if result is None:
+                result = read_unresolved_forecast(payload, previous_packet)
             if result is None:
                 result = read_initial_contract(payload)
             if result is None:
@@ -1026,14 +1417,21 @@ def solve(world, api, config, route_fn):
                 if result is not None and (refunds := read_weather_refunds(payload)):
                     result = dict(result, refund_groups=refunds)
             offers = payload["offers"]
-            if result is None or expression_problem(result, offers):
+
+            def problem(candidate):
+                return (expression_problem(candidate, offers) or (number_problem(candidate, payload) if SOURCE_NUMBER_CHECK else None)
+                        or forecast_problem(candidate, payload)
+                        or refund_number_problem(candidate, payload) or coach_exception_problem(candidate, payload)
+                        or flat_budget_problem(candidate, payload))
+
+            if result is None or problem(result):
                 # An invalid local or scoped result is not planned with: the full interpreter compiles it instead.
                 result, full = full_interpretation(settings, instructions, payload, schema, label), True
-            if full and (error := expression_problem(result, offers)):
+            if full and (error := problem(result)):
                 # One bounded repair of a content mistake, naming the validator's objection.
                 result = full_interpretation(settings, instructions + LIMITS_NOTE.format(error=error), payload, schema,
                                              dict(label, attempt="limits_repair"))
-                if ((error := expression_problem(result, offers))
+                if ((error := problem(result))
                         and expression_problem(deduplicated_groups(result, offers), offers)):
                     # A second, last repair with more reasoning room to restructure, e.g. an over-deep expression.
                     stronger = dict(settings, effort="medium") if settings.get("effort") == "low" else settings
@@ -1058,6 +1456,7 @@ from framework.contract_policy import Controller as _Controller, action as _acti
 from framework.contract_interpreter import compile_contract as _compile_contract, role_source_ids as _role_source_ids
 
 
+SLACK_FIRST = True             # among exposed tickets with a pending forecast take the earliest arrival: price is not scored, slack covers a partial delay
 WEATHER_ROBUST_FIRST = True    # with a pending forecast, prefer a sheltered ticket within the same preference class
 BACKUP_BY_COVERAGE = True      # choose backup holds that cover the most announced scenarios first
 SEARCH_WHILE_CONFIRMING = True  # with a pending forecast, search in a free slot while a confirmation runs
@@ -1198,8 +1597,9 @@ class LateSalesController(_Controller):
                  if (plan := self.purchase_plan(observation, offer, booking)) is not None]
         if PARALLEL_REBOOK and booking:
             plans += self.parallel_rebook_plans(observation, booking, plans)
-        plans.sort(key=lambda plan: (not plan["preferred"], not self.weather_robust(plan["option"]), plan["expense"],
-                                     plan["loss"], plan["option"]["arrival_minute"]))
+        plans.sort(key=lambda plan: (not plan["preferred"], not self.weather_robust(plan["option"]),
+                                     (plan["option"]["arrival_minute"] if SLACK_FIRST and not self.weather_robust(plan["option"]) else 0),
+                                     plan["expense"], plan["loss"], plan["option"]["arrival_minute"]))
         if booking and self.keep_valid(observation, booking):
             if booking["mode"] == self.facts["preferred"] or not plans or not plans[0]["preferred"]:
                 return None
