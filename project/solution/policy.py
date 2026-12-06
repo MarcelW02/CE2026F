@@ -761,31 +761,31 @@ FORM_SKELETONS = json.loads('{"A1":{"$":0},"A2":{"else":{"$":5},"op":"if","then"
 
 # id: (slot names, meaning). Slots are listed in the order the values must be written.
 FORMS = {
- "B1": ("ceiling", "one flat total spending ceiling"),
- "B2": ("mode,delay,then,else", "ceiling THEN once an observed (realized) delay of MODE is at least DELAY minutes, otherwise ELSE"),
- "B3": ("mode1,delay1,mode2,delay2,both,mode3,delay3,one,else", "BOTH when observed delay of MODE1 >= DELAY1 and of MODE2 >= DELAY2; else ONE when observed delay of MODE3 >= DELAY3; else ELSE"),
- "B4": ("mode,clock,fees,then,else", "THEN for a step-free ticket of MODE reaching the client by CLOCK while earlier cancellations retained at most FEES in total; every other ticket ELSE"),
- "B5": ("mode,delay,minute,then,else", "THEN when the observed delay of MODE is >= DELAY and the payment completes no later than virtual minute MINUTE; otherwise ELSE"),
- "B6": ("cap,extra,carrier,clock,fallback", "cheapest currently offered step-free quote not operated by CARRIER reaching the client by CLOCK, plus EXTRA, never above CAP; when no quote qualifies FALLBACK"),
- "B7": ("mode,then,else", "ceiling THEN when the purchased ticket is MODE, otherwise ELSE"),
- "B8": ("clock,mode,margin,then,else", "THEN for a ticket of MODE whose fare is at most MARGIN above the cheapest offered ticket reaching the client by CLOCK (and such a ticket exists); otherwise ELSE"),
- "B9": ("mode,delay,base,else", "BASE plus the refunds actually credited so far once the observed delay of MODE is >= DELAY, otherwise ELSE"),
- "A1": ("clock", "one flat required arrival at the client"),
- "A2": ("mode1,mode2,mode3,delay,later,normal", "LATER for a ticket of MODE1 or MODE2 once the observed delay of MODE3 is >= DELAY; otherwise NORMAL"),
- "A3": ("mode,price,above,atmost,other", "for tickets of MODE: ABOVE when the fare is over PRICE, ATMOST otherwise; every other mode OTHER"),
- "A4": ("mode,then,else", "arrival THEN for tickets of MODE, ELSE for every other mode"),
- "A5": ("mode,price,then,else", "THEN for a ticket of MODE with fare at most PRICE; otherwise ELSE"),
- "R0": ("", "cancellation is forbidden (no refund possible)"),
- "R1": ("retained", "a flat retained amount"),
- "R2": ("mode,dmode,delay,minute,then,else", "for an exposed ticket of MODE: THEN when the observed delay of DMODE is >= DELAY and the cancellation completes by virtual minute MINUTE; otherwise ELSE"),
- "R3": ("minute,then,else", "THEN when the cancellation completes by virtual minute MINUTE, ELSE later"),
- "R4": ("mode,delay,minute,then,else", "THEN when the observed delay of MODE is >= DELAY and the cancellation completes by virtual minute MINUTE; otherwise ELSE"),
- "R5": ("mode,delay,then,else", "THEN when the observed delay of MODE is >= DELAY, otherwise ELSE"),
- "R6": ("mode,delay,clock,price,then,else", "THEN when the observed delay of MODE is >= DELAY and a live hold exists that reaches the client by CLOCK with fare <= PRICE; otherwise ELSE"),
- "R7": ("mode1,delay1,then1,mode2,delay2,then2,else", "THEN1 when the observed delay of MODE1 >= DELAY1; else THEN2 when the observed delay of MODE2 >= DELAY2; else ELSE"),
- "R8": ("floor,charge", "retained = the larger of FLOOR and CHARGE minus the deposits of live holds not yet credited"),
- "R9": ("mode,delay,floor,charge,else", "once the observed delay of MODE is >= DELAY: the larger of FLOOR and CHARGE minus the uncredited hold deposits; otherwise ELSE"),
- "R10": ("clock,price,then,else", "THEN when a live hold exists that reaches the client by CLOCK with fare <= PRICE; otherwise ELSE"),
+ "B1": ("ceiling", "flat ceiling"),
+ "B2": ("mode,delay,then,else", "then if delay[mode]>=delay else else"),
+ "B3": ("mode1,delay1,mode2,delay2,both,mode3,delay3,one,else", "both if delay[mode1]>=delay1 and delay[mode2]>=delay2; else one if delay[mode3]>=delay3; else else"),
+ "B4": ("mode,clock,fees,then,else", "then for a step-free ticket of mode reaching the client by clock while earlier cancellations retained <= fees in total; else else"),
+ "B5": ("mode,delay,minute,then,else", "then if delay[mode]>=delay and the payment completes by virtual minute minute; else else"),
+ "B6": ("cap,extra,carrier,clock,fallback", "min(cap, extra + cheapest offered step-free ticket not by carrier reaching the client by clock); fallback if none qualifies"),
+ "B7": ("mode,then,else", "then if the purchased ticket is mode else else"),
+ "B8": ("clock,mode,margin,then,else", "then for a mode ticket priced <= margin above the cheapest offered ticket reaching the client by clock (one must exist); else else"),
+ "B9": ("mode,delay,base,else", "base + refunds credited so far if delay[mode]>=delay else else"),
+ "A1": ("clock", "flat arrival time"),
+ "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
+ "A3": ("mode,price,above,atmost,other", "mode tickets: above if fare>price else atmost; other modes: other"),
+ "A4": ("mode,then,else", "then for mode tickets, else for other modes"),
+ "A5": ("mode,price,then,else", "then for a mode ticket with fare<=price; else else"),
+ "R0": ("", "cancellation forbidden"),
+ "R1": ("retained", "flat retained amount"),
+ "R2": ("mode,dmode,delay,minute,then,else", "exposed mode ticket: then if delay[dmode]>=delay and cancellation completes by minute; else else"),
+ "R3": ("minute,then,else", "then if cancellation completes by minute else else"),
+ "R4": ("mode,delay,minute,then,else", "then if delay[mode]>=delay and cancellation completes by minute; else else"),
+ "R5": ("mode,delay,then,else", "then if delay[mode]>=delay else else"),
+ "R6": ("mode,delay,clock,price,then,else", "then if delay[mode]>=delay and a live hold reaching the client by clock with fare<=price exists; else else"),
+ "R7": ("mode1,delay1,then1,mode2,delay2,then2,else", "then1 if delay[mode1]>=delay1; else then2 if delay[mode2]>=delay2; else else"),
+ "R8": ("floor,charge", "max(floor, charge - uncredited hold deposits)"),
+ "R9": ("mode,delay,floor,charge,else", "max(floor, charge - uncredited hold deposits) if delay[mode]>=delay else else"),
+ "R10": ("clock,price,then,else", "then if a live hold reaching the client by clock with fare<=price exists; else else"),
 }
 KIND_OF = {"B": "budget_limit", "A": "arrival_deadline", "R": "refund"}
 MODES = ("flight", "train", "coach")
@@ -975,18 +975,24 @@ _prepare()
 # ---- typed request: the model names a form and fills its slots; build() turns that into the executable expression ----
 TYPED_CALLS = True
 TYPED_INTRO = (
-    "You read travel contracts. For each requested key choose ONE form below and fill its slots from the current "
-    "sources only; do not infer future events. Write a form as `ID | value | value ...` in the slot order shown. "
-    "Write clock times as HH:MM, dollar amounts and minutes as plain numbers, modes as flight/train/coach, carriers as named. "
-    "If no form fits, write OTHER. Ceilings are TOTAL spending ceilings (they already include retained charges and the hotel "
-    "fee), never a per-ticket price or remaining credit. An observed delay is one the sources say has actually happened; a "
-    "forecast, warning or risk is not an observed delay. Refund terms are the dollars the provider RETAINS: a full refund "
-    "retains 0; R0 means cancellation is forbidden. Terms freeze at purchase; their conditions are checked when the "
-    "cancellation completes. A hold is not a confirmed replacement. Amendments replace earlier text only within their scope: "
-    "keep every unamended condition. Interpret ordinary English scope, exceptions and inequalities exactly."
+    "Pick ONE form per key and fill its slots from the current sources: `ID | value | value ...` in the slot order listed. "
+    "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER if no form fits. "
+    "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
+    "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
+    "cancellation forbidden). Amendments change only what they state; keep every other condition."
 )
-TYPED_TITLES = {"B": "budget_limit forms", "A": "arrival_deadline forms (required arrival at the client, transfer included)",
+TYPED_TITLES = {"B": "budget_limit forms", "A": "arrival_deadline forms (arrival at the client, transfer included)",
                 "R": "refund term forms"}
+TYPED_FACTS = {
+    "consent": "consent: the literal approval token for the lead outbound, without surrounding words such as 'approval'",
+    "transfer": "transfer: {flight,train,coach} minutes added to terminal arrival",
+    "preferred": "preferred: flight|train|coach",
+    "requires_step_free": "requires_step_free: boolean",
+    "avoid_carriers": "avoid_carriers: carriers that must not be used",
+    "waiver": "waiver: {topic, code, version} copied from the CURRENT hotel bulletin: topic = the evidence type it names, code = its proof token, version = that source's version",
+    "weather": "weather: {flight,train,coach} delay already observed (0 until an operating report states it)",
+    "forecasts": "forecasts: announced possible delays [{mode, delay (minutes or null), at (virtual minute of the final operating report, not a sales cutoff, or null), probability (or null)}]",
+}
 
 
 def typed_form_lines(prefix):
@@ -995,20 +1001,15 @@ def typed_form_lines(prefix):
 
 
 def typed_instructions(instructions, expression_keys, fact_keys):
-    intro_lines = [TYPED_INTRO]
+    parts = [TYPED_INTRO]
     for prefix, key in (("B", "budget_limit"), ("A", "arrival_deadline"), ("R", "refund_groups")):
         if key in expression_keys:
-            intro_lines.append(TYPED_TITLES[prefix] + (" (R0 = cancellation forbidden)" if prefix == "R" else "") + ":\n"
-                               + typed_form_lines(prefix))
+            parts.append(TYPED_TITLES[prefix] + ":\n" + typed_form_lines(prefix))
     if "refund_groups" in expression_keys:
-        intro_lines.append("refund_groups: a list of {offer_ids:[...], term:FORM}. Include EVERY listed offer exactly once; "
-                           "group offers only when their terms are identical.")
-    if fact_keys and instructions.startswith(CONTRACT_INSTRUCTIONS):
-        outputs = CONTRACT_INSTRUCTIONS.split("\n\nOutput object keys:\n", 1)[1].split("\n\n")[0]
-        intro_lines.append("\n".join(line for line in outputs.split("\n")
-                                      if line.startswith("facts:") or line.startswith("Transfer values")))
-    tail = instructions[len(CONTRACT_INSTRUCTIONS):] if instructions.startswith(CONTRACT_INSTRUCTIONS) else ""
-    return "\n\n".join(intro_lines) + tail
+        parts.append("refund_groups: list of {offer_ids, term}; every listed offer exactly once; group offers only when their terms are identical.")
+    if fact_keys:
+        parts.append("facts:\n" + "\n".join(TYPED_FACTS[key] for key in fact_keys if key in TYPED_FACTS))
+    return "\n\n".join(parts)
 
 
 def typed_schema(expression_keys, fact_keys, full):
@@ -1031,6 +1032,11 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
     schema = typed_schema(expression_keys, fact_keys, full)
     if "$ref" in json.dumps(schema):
         return None
+    if not fact_keys:
+        # the opening request only matters for the facts; contract forms need the sources and the updates
+        observation = dict(scoped["observation"], notices=[notice for notice in scoped["observation"]["notices"]
+                                                           if notice.get("kind") != "initial_request"])
+        scoped = dict(scoped, observation=observation)
     reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys), scoped, schema,
                      label)
     try:
