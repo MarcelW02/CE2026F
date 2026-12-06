@@ -979,7 +979,8 @@ TYPED_INTRO = (
     "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER only if no form fits: a different deadline or ceiling for one mode is still A4 or B7. "
     "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
-    "cancellation forbidden). Amendments change only what they state; keep every other condition."
+    "cancellation forbidden). Amendments change only what they state; keep every other condition. "
+    "A stated arrival time is already the client deadline: never add the transfer minutes to it (the planner adds them to each ticket)."
 )
 TYPED_TITLES = {"B": "budget_limit forms", "A": "arrival_deadline forms (arrival at the client, transfer included)",
                 "R": "refund term forms"}
@@ -1423,6 +1424,10 @@ HEDGE_FIRST_BOOKING = True      # hold a sheltered backup together with an expos
 UNKNOWN_DELAY_IS_SEVERE = True  # a forecast without a single delay estimate (e.g. a range) is hedged as a severe delay
 VERBATIM_CONSENT = True         # an approval code must appear literally in the notices; restore a dropped prefix
 TRANSFER_RISK = True            # a forecast that a terminal's transfer becomes N minutes is a risk for every service of that mode
+AMENDMENT_SLACK_FIRST = False     # reactive case: an announced later update tends to tighten the deadline, so take the earliest-arriving first ticket
+REMEMBER_NOTICE_TIMES = True     # keep an announced notice minute even if a later source version no longer lists it
+WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyond the announced estimate
+HEDGE_AFFORDABLE_FIRST = True    # with a pending forecast, pick the exposed first ticket so that the backup hold stays affordable under the current ceiling
 PARALLEL_REBOOK = True          # hold the replacement and cancel the old ticket in one batch when that saves a refund
 SEVERE_DELAY = 240
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
@@ -1556,12 +1561,83 @@ class LateSalesController(_Controller):
                  if (plan := self.purchase_plan(observation, offer, booking)) is not None]
         if PARALLEL_REBOOK and booking:
             plans += self.parallel_rebook_plans(observation, booking, plans)
+        amendment_ahead = (AMENDMENT_SLACK_FIRST and booking is None and observation.get("difficulty") == "reactive"
+                           and not any(n.get("kind") == "user_update" for n in observation.get("notices", []))
+                           and any("partial changes later" in str(n.get("text", "")) for n in observation.get("notices", [])))
         plans.sort(key=lambda plan: (not plan["preferred"], not self.weather_robust(plan["option"]),
-                                     (plan["option"]["arrival_minute"] if SLACK_FIRST and not self.weather_robust(plan["option"]) else 0),
+                                     (plan["option"]["arrival_minute"] if (SLACK_FIRST and not self.weather_robust(plan["option"])) or amendment_ahead else 0),
                                      plan["expense"], plan["loss"], plan["option"]["arrival_minute"]))
         if booking and self.keep_valid(observation, booking):
             if booking["mode"] == self.facts["preferred"] or not plans or not plans[0]["preferred"]:
                 return None
+        if plans and booking is None and HEDGE_FIRST_BOOKING and HEDGE_AFFORDABLE_FIRST and self.program is not None and not self.weather_robust(plans[0]["option"]):
+            # The slack-first choice may be too dear to also pay the backup hold under the current ceiling (the supplement
+            # only applies after the delay is seen); then take the next exposed ticket of the same class that still can.
+            def hedged(plan):
+                try:
+                    offer = plan["option"]
+                    rows = [row for row in self.facts["forecasts"] if row.get("mode") == offer.get("mode")
+                            and type(row.get("at")) in (int, float) and row["at"] > self.world.now]
+                    if not rows:
+                        return False
+                    when = max(row["at"] for row in rows)
+                    limit = self.number(self.program["budget_limit"], self.context(observation, offer, at=self.world.now + 3))
+                    if limit is None:
+                        return False
+                    hotel = 0 if getattr(self, "pending_claim", None) else observation["hotel_fee"]
+                    return any(candidate["id"] != offer["id"] and self.weather_robust(candidate)
+                               and candidate["expires_at"] <= when + 1
+                               and observation["net_transport_spend_usd"] + hotel + offer["price"]
+                               + candidate.get("hold_fee_usd", 0) <= limit
+                               for candidate in self.candidates(observation))
+                except Exception:
+                    return False
+            def survives(plan):
+                try:
+                    offer = plan["option"]
+                    delays = [row.get("delay") for row in self.facts["forecasts"] if row.get("mode") == offer.get("mode")
+                              and type(row.get("at")) in (int, float) and row["at"] > self.world.now]
+                    if not delays or any(type(delay) not in (int, float) for delay in delays):
+                        return False
+                    deadline = self.number(self.program["arrival_deadline"], self.context(observation, offer, at=self.world.now + 3))
+                    arrival = offer["arrival_minute"] + self.facts["transfer"][offer["mode"]]
+                    return deadline is not None and arrival + max(delays) <= deadline
+                except Exception:
+                    return False
+            def recoverable(plan):
+                """After the notice the exposed ticket can still be replaced by a sheltered ticket that stays on sale."""
+                try:
+                    offer = plan["option"]
+                    rows = [row for row in self.facts["forecasts"] if row.get("mode") == offer.get("mode")
+                            and type(row.get("at")) in (int, float) and row["at"] > self.world.now]
+                    if not rows:
+                        return False
+                    when = max(row["at"] for row in rows)
+                    now = self.world.now
+                    booking = dict(offer, id="planned-booking", option_id=offer["id"], kind="transport", status="confirmed",
+                                   held_at=now + 1, confirmed_at=now + 3)
+                    delays = {row["delay"] for row in rows if type(row.get("delay")) in (int, float)} | {SEVERE_DELAY}
+                    for delay in delays:
+                        scenario = dict(self.facts["weather"], **{offer["mode"]: delay})
+                        imagined = _copy.deepcopy(observation)
+                        imagined["virtual_minute"] = when + 2
+                        imagined["net_transport_spend_usd"] += offer["price"]
+                        imagined["bookings"] = list(imagined["bookings"]) + [booking]
+                        if self.keep_valid(imagined, booking, weather=scenario, at=when + 2):
+                            continue
+                        if not any(candidate["id"] != offer["id"] and self.weather_robust(candidate)
+                                   and candidate["expires_at"] > when + 3
+                                   and self.purchase_plan(imagined, candidate, booking, weather=scenario) is not None
+                                   for candidate in self.candidates(observation)):
+                            return False
+                    return True
+                except Exception:
+                    return False
+            if not survives(plans[0]) and not recoverable(plans[0]) and not hedged(plans[0]):
+                for plan in plans[1:]:
+                    if (plan["preferred"] == plans[0]["preferred"] and not self.weather_robust(plan["option"])
+                            and not plan.get("last_resort") and hedged(plan)):
+                        return plan
         return plans[0] if plans else None
 
     def parallel_rebook_plans(self, observation, booking, sequential):
@@ -1770,8 +1846,16 @@ class LateSalesController(_Controller):
                 return {"ok": True, "deferred": True}
         # While an announced forecast is unresolved, keep the supplied wait: prepare() times its backup hold to
         # the last safe minute before the sale closes, and an extra search with its refresh can overrun it.
-        pending = any(type(row.get("at")) in (int, float) and row["at"] > self.world.now
-                      for row in ((self.program or {}).get("facts") or {}).get("forecasts", []))
+        rows_now = ((self.program or {}).get("facts") or {}).get("forecasts", [])
+        if REMEMBER_NOTICE_TIMES:
+            # A later source version may drop the announced notice time; keep the earliest one still ahead so the wait
+            # ends exactly when the operating notice appears (a later poll can miss a refund cutoff by a minute).
+            self.notice_times = getattr(self, "notice_times", set()) | {
+                row["at"] for row in rows_now if type(row.get("at")) in (int, float)}
+        ahead = [at for at in getattr(self, "notice_times", ()) if at > self.world.now]
+        pending = bool(ahead) or any(type(row.get("at")) in (int, float) and row["at"] > self.world.now for row in rows_now)
+        if tool == "wait" and ahead and REMEMBER_NOTICE_TIMES:
+            arguments = dict(arguments, minutes=max(1, min(arguments.get("minutes", 1), int(min(ahead) - self.world.now))))
         if tool == "wait" and arguments.get("minutes", 0) >= 2 and not self.world.finished and not pending:
             known = set(self.offers)
             self.batch([_action("search")])
@@ -1836,6 +1920,10 @@ class LateSalesController(_Controller):
                                                                 and row.get("mode") in ("flight", "train", "coach")))]
         rows = [dict(row, delay=SEVERE_DELAY if row.get("delay") is None else row["delay"]) for row in rows]
         scenarios = [(dict(self.facts["weather"], **{row["mode"]: row["delay"]}), row["at"]) for row in rows]
+        if WORSE_THAN_FORECAST:
+            # The operating notice can report more than the announced estimate; cover that too when a backup is affordable.
+            scenarios += [(dict(self.facts["weather"], **{row["mode"]: SEVERE_DELAY}), row["at"])
+                          for row in rows if row["delay"] < SEVERE_DELAY]
         if len({row["mode"] for row in rows}) > 1:
             joint = dict(self.facts["weather"])
             for row in rows:
