@@ -757,7 +757,7 @@ def tolerant_amendment(key, text):
 
 """Typed contract forms: the model names a form and fills its slots; code builds the executable expression."""
 
-FORM_SKELETONS = json.loads('{"A1":{"$":0},"A2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}}],"op":"or"},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"A3":{"else":{"$":4},"op":"if","then":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"var":"candidate.price"},"op":"gt","right":{"$":1}}},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A4":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.price"},"op":"le","right":{"$":1}}],"op":"and"}},"B1":{"$":0},"B2":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"B3":{"else":{"else":{"$":8},"op":"if","then":{"$":7},"when":{"left":{"wvar":5},"op":"ge","right":{"$":6}}},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"B4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.step_free"},"op":"eq","right":true},{"left":{"var":"candidate.meeting_arrival"},"op":"le","right":{"$":1}},{"left":{"var":"state.retained_fees"},"op":"le","right":{"$":2}}],"op":"and"}},"B5":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"B6":{"args":[{"$":0},{"args":[{"$":1},{"default":{"$":4},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"args":[{"left":{"var":"item.step_free"},"op":"eq","right":true},{"left":{"var":"item.carrier"},"op":"ne","right":{"$":2}},{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"add"}],"op":"min"},"B7":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"B8":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"args":[{"op":"exists","pool":"offers","where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}},{"left":{"var":"candidate.price"},"op":"le","right":{"args":[{"default":{"$":3},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}}},{"$":4}],"op":"add"}}],"op":"and"}},"B9":{"else":{"$":3},"op":"if","then":{"args":[{"$":2},{"var":"state.total_refunds"}],"op":"add"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R1":{"$":0},"R10":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}},{"left":{"var":"item.price"},"op":"le","right":{"$":1}}],"op":"and"}}},"R2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"var":"booking.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"booking.weather_exposed"},"op":"eq","right":true},{"args":[{"left":{"wvar":1},"op":"ge","right":{"$":2}},{"left":{"var":"state.now"},"op":"le","right":{"$":3}}],"op":"and"}],"op":"and"}},"R3":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"state.now"},"op":"le","right":{"$":0}}},"R4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"R5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R6":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}},{"left":{"var":"item.price"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"and"}},"R7":{"else":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"left":{"wvar":3},"op":"ge","right":{"$":4}}},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R8":{"args":[{"$":0},{"args":[{"$":1},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"R9":{"else":{"$":4},"op":"if","then":{"args":[{"$":2},{"args":[{"$":3},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}}}')
+FORM_SKELETONS = json.loads('{"A1":{"$":0},"A2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}}],"op":"or"},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"A3":{"else":{"$":4},"op":"if","then":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"var":"candidate.price"},"op":"gt","right":{"$":1}}},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A4":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.price"},"op":"le","right":{"$":1}}],"op":"and"}},"B1":{"$":0},"B2":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"B3":{"else":{"else":{"$":8},"op":"if","then":{"$":7},"when":{"left":{"wvar":5},"op":"ge","right":{"$":6}}},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"B4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.step_free"},"op":"eq","right":true},{"left":{"var":"candidate.meeting_arrival"},"op":"le","right":{"$":1}},{"left":{"var":"state.retained_fees"},"op":"le","right":{"$":2}}],"op":"and"}},"B5":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"B6":{"args":[{"$":0},{"args":[{"$":1},{"default":{"$":4},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"args":[{"left":{"var":"item.step_free"},"op":"eq","right":true},{"left":{"var":"item.carrier"},"op":"ne","right":{"$":2}},{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"add"}],"op":"min"},"B7":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"B8":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"args":[{"op":"exists","pool":"offers","where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}},{"left":{"var":"candidate.price"},"op":"le","right":{"args":[{"default":{"$":3},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}}},{"$":4}],"op":"add"}}],"op":"and"}},"B9":{"else":{"$":3},"op":"if","then":{"args":[{"$":2},{"var":"state.total_refunds"}],"op":"add"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R1":{"$":0},"R10":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}},{"left":{"var":"item.price"},"op":"le","right":{"$":1}}],"op":"and"}}},"R11":{"else":{"$":1},"op":"if","then":{"$":0},"when":{"op":"exists","pool":"holds","where":{"left":{"var":"item.option_id"},"op":"ne","right":{"var":"booking.option_id"}}}},"R2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"var":"booking.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"booking.weather_exposed"},"op":"eq","right":true},{"args":[{"left":{"wvar":1},"op":"ge","right":{"$":2}},{"left":{"var":"state.now"},"op":"le","right":{"$":3}}],"op":"and"}],"op":"and"}},"R3":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"state.now"},"op":"le","right":{"$":0}}},"R4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"R5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R6":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}},{"left":{"var":"item.price"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"and"}},"R7":{"else":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"left":{"wvar":3},"op":"ge","right":{"$":4}}},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R8":{"args":[{"$":0},{"args":[{"$":1},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"R9":{"else":{"$":4},"op":"if","then":{"args":[{"$":2},{"args":[{"$":3},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}}}')
 
 # id: (slot names, meaning). Slots are listed in the order the values must be written.
 FORMS = {
@@ -772,7 +772,7 @@ FORMS = {
  "B9": ("mode,delay,base,else", "base + refunds credited so far if delay[mode]>=delay else else"),
  "A1": ("clock", "flat arrival time"),
  "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
- "A3": ("mode,price,above,atmost,other", "mode tickets: above if fare>price else atmost; other modes: other"),
+ "A3": ("mode,price,above,atmost,other", "the deadline for mode tickets depends on the fare (above if fare>price else atmost); every other mode: other"),
  "A4": ("mode,then,else", "one mode has its own deadline (then, e.g. an earlier coach cutoff); every other mode uses else"),
  "A5": ("mode,price,then,else", "then for a mode ticket with fare<=price; else else"),
  "R0": ("", "cancellation forbidden"),
@@ -786,6 +786,7 @@ FORMS = {
  "R8": ("floor,charge", "max(floor, charge - uncredited hold deposits)"),
  "R9": ("mode,delay,floor,charge,else", "max(floor, charge - uncredited hold deposits) if delay[mode]>=delay else else"),
  "R10": ("clock,price,then,else", "then if a live hold reaching the client by clock with fare<=price exists; else else"),
+ "R11": ("then,else", "then if ANY live hold on a different ticket exists (no clock or fare condition); else else"),
 }
 KIND_OF = {"B": "budget_limit", "A": "arrival_deadline", "R": "refund"}
 MODES = ("flight", "train", "coach")
@@ -976,7 +977,7 @@ _prepare()
 TYPED_CALLS = True
 TYPED_INTRO = (
     "Pick ONE form per key and fill its slots from the current sources: `ID | value | value ...` in the slot order listed. "
-    "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER only if no form fits: a different deadline or ceiling for one mode is still A4 or B7. "
+    "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER only if no form fits: a different deadline or ceiling for one mode is still A4 or B7, and a deadline that also depends on the fare is A3 or A5. A refund that depends on whether any other ticket is held is R11. "
     "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
     "cancellation forbidden). Amendments change only what they state; keep every other condition. "
@@ -1424,6 +1425,9 @@ HEDGE_FIRST_BOOKING = True      # hold a sheltered backup together with an expos
 UNKNOWN_DELAY_IS_SEVERE = True  # a forecast without a single delay estimate (e.g. a range) is hedged as a severe delay
 VERBATIM_CONSENT = True         # an approval code must appear literally in the notices; restore a dropped prefix
 TRANSFER_RISK = True            # a forecast that a terminal's transfer becomes N minutes is a risk for every service of that mode
+WAIT_FOR_NOTICE_HOLD = True      # nothing acceptable now but one would be after the notice: hold it, wait, do not buy a poor ticket
+PLACEHOLDER_BOOKING = True        # waiting for a notice near the first-service deadline: buy a cheap placeholder in time
+RESCUE_LATE_BOOKING = False      # a late booking and nothing acceptable: switch to a ticket that is on time even over the ceiling
 AMENDMENT_SLACK_FIRST = False     # reactive case: an announced later update tends to tighten the deadline, so take the earliest-arriving first ticket
 REMEMBER_NOTICE_TIMES = True     # keep an announced notice minute even if a later source version no longer lists it
 WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyond the announced estimate
@@ -1500,12 +1504,130 @@ class LateSalesController(_Controller):
             self.use_untried_consent()
         observation = self.planning_view(observation)
         plan = self.ordered_plan(observation, booking)
+        if plan is None and booking is not None and self.program is not None and WAIT_FOR_NOTICE_HOLD:
+            try:
+                self.notice_hold(observation)
+            except Exception:
+                pass
+        if plan is None and booking is not None and self.program is not None and RESCUE_LATE_BOOKING:
+            try:
+                return self.rescue_late_booking(observation, booking)
+            except Exception:
+                return None
         if plan is not None or booking is not None or self.program is None:
             return plan
+        if WAIT_FOR_NOTICE_HOLD:
+            try:
+                if self.notice_hold(observation):
+                    return None
+            except Exception:
+                pass
         try:
             return self.last_resort(observation)
         except Exception:
             return None
+
+    def rescue_late_booking(self, observation, booking):
+        """No acceptable plan exists and the current booking misses the arrival obligation (known now that every notice
+        is in). Arrival outweighs the spending ceiling, so switch to the best ticket that is on time even if it
+        exceeds the ceiling; the cancellation is free or cheap against failing the arrival."""
+        if self.pending_forecast_modes() or any(row.get("at", 0) > self.world.now for row in (self.facts.get("forecasts") or [])):
+            return None
+        now = observation["virtual_minute"]
+        if now + 4 >= observation["horizon"]:
+            return None
+        def lateness(offer):
+            context = self.context(observation, offer, at=now + 3)
+            deadline = self.number(self.program["arrival_deadline"], context)
+            return None if deadline is None else max(0, context["candidate"]["meeting_arrival"] - deadline)
+        mine = self.offers.get(booking["option_id"])
+        if mine is None or not lateness(mine):
+            return None
+        plan = self.last_resort(dict(observation, tier="basic"))
+        if plan is None or plan["option"]["id"] == booking["option_id"] or lateness(plan["option"]):
+            return None
+        return dict(plan, rescue=True, parallel_cancel=False)
+
+    def placeholder(self, observation):
+        """The first-service deadline is close and we are waiting for a notice: buy the cheapest ticket that fits the
+        current ceiling so that the first confirmed replacement exists in time; the plan after the notice replaces it."""
+        now = observation["virtual_minute"]
+        if any(b.get("kind") == "transport" and b.get("status") == "confirmed" and b.get("id") != "original-outbound"
+               for b in observation["bookings"]):
+            return False
+        if now + 3 > observation["booking_deadline"]:
+            return False
+        best = None
+        for offer in self.candidates(observation):
+            if offer["id"] not in self.sale_ids or offer.get("available_from", 0) > now or now + 1 >= offer["expires_at"]:
+                continue
+            context = self.context(observation, offer, at=now + 3)
+            limit = self.number(self.program["budget_limit"], context)
+            expense = observation["net_transport_spend_usd"] + observation["hotel_fee"] + offer["price"]
+            if limit is None or expense > limit:
+                continue
+            if best is None or offer["price"] < best["price"]:
+                best = offer
+        if best is None:
+            return False
+        return self.buy_last_resort(dict(option=best, hold=None, last_resort=True))
+
+    def notice_hold(self, observation):
+        """Nothing is acceptable now, but a ticket becomes acceptable once the announced operating notice arrives (the
+        ceiling or the deadline then changes). Keep that ticket by a hold if its sale closes before the notice, and wait
+        for the notice instead of buying a ticket that cannot become acceptable. True when we are waiting for it."""
+        rows = [row for row in self.facts.get("forecasts", []) if type(row.get("at")) in (int, float) and row["at"] > self.world.now
+                and row.get("mode") in ("flight", "train", "coach")]
+        if not rows or self.program is None:
+            return False
+        now = observation["virtual_minute"]
+        when = max(row["at"] for row in rows)
+        delays = {row["delay"] for row in rows if type(row.get("delay")) in (int, float)} | {SEVERE_DELAY}
+        def imagined_hold(offer):
+            fee = offer.get("hold_fee_usd", 0)
+            imagined = _copy.deepcopy(observation)
+            imagined["virtual_minute"] = when
+            imagined["net_transport_spend_usd"] += fee
+            imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
+            imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=now + 1,
+                                          expires_at=observation["horizon"], deposit_paid_usd=fee, status="held"))
+            return imagined
+        current = next((b for b in observation["bookings"] if b.get("kind") == "transport" and b.get("status") == "confirmed"
+                        and b.get("id") != "original-outbound"), None)
+        good = []
+        for offer in self.candidates(observation):
+            if now + 1 >= offer["expires_at"]:
+                continue
+            held = any(hold["status"] == "held" and hold["option_id"] == offer["id"] and hold["expires_at"] > when + 4
+                       for hold in observation["holds"])
+            for delay in delays:
+                scenario = dict(self.facts["weather"], **{row["mode"]: delay for row in rows if row["mode"]})
+                scenario.update({row["mode"]: delay for row in rows})
+                try:
+                    plan = self.purchase_plan(imagined_hold(offer) if not held else observation, offer, current,
+                                              weather=scenario, at=when + 2)
+                except Exception:
+                    plan = None
+                if plan is not None:
+                    good.append((offer["expires_at"] > when + 1, not plan["preferred"], offer.get("hold_fee_usd", 0),
+                                 plan["expense"], offer, held))
+                    break
+        if not good:
+            return False
+        good.sort(key=lambda row: row[:4])
+        _, _, fee, _, offer, held = good[0]
+        if PLACEHOLDER_BOOKING and observation.get("booking_deadline") is not None and now + 4 >= observation["booking_deadline"]:
+            self.placeholder(observation)
+        if held or offer["expires_at"] > when + 1:
+            return True   # already held, or still on sale after the notice: just wait for it
+        if offer["expires_at"] - now > 6:
+            return True   # hold late so that it outlasts the notice; the next decision comes within two minutes
+        context = self.context(observation, offer, at=now + 1)
+        limit = self.number(self.program["budget_limit"], context) if fee else None
+        if fee and (limit is None or observation["net_transport_spend_usd"] + observation["hotel_fee"] + fee > limit):
+            return False
+        result = self.call("hold", id=offer["id"])
+        return bool(result.get("ok"))
 
     def transfer_risks(self):
         """Announced transfer risks from the current weather forecast: [(mode, minutes, report_minute)] while pending."""
@@ -1793,7 +1915,17 @@ class LateSalesController(_Controller):
                 self.extra_hold = self.first_booking_hedge(self.planning_view(self.world.observe()), plan)
             except Exception:
                 self.extra_hold = None
-        if plan.get("parallel_cancel") and booking is not None:
+        if plan.get("rescue") and booking is not None:
+            held = plan["hold"]
+            actions = [_action("cancel", id=booking["id"], code=self.facts["consent"])]
+            if held is None:
+                actions.insert(0, _action("hold", id=plan["option"]["id"]))
+            results = self.batch(actions)
+            if not all(r.get("ok") for r in results):
+                self.refused_ids.add(plan["option"]["id"])
+                return False
+            done = self.buy_last_resort(dict(plan, hold=held if held is not None else results[0]["hold"]))
+        elif plan.get("parallel_cancel") and booking is not None:
             done = self.buy_with_parallel_cancel(plan, booking)
         else:
             done = self.buy_last_resort(plan) if plan.get("last_resort") else super().implement(plan, booking)
