@@ -1486,6 +1486,7 @@ WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyo
 HEDGE_AFFORDABLE_FIRST = True    # with a pending forecast, pick the exposed first ticket so that the backup hold stays affordable under the current ceiling
 PARALLEL_REBOOK = True          # hold the replacement and cancel the old ticket in one batch when that saves a refund
 SEVERE_DELAY = 240
+CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the claim rides with the confirmation, not the hold
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
 
@@ -2077,6 +2078,11 @@ class LateSalesController(_Controller):
         except (ValueError, TypeError, KeyError, AttributeError, ZeroDivisionError):
             return None
 
+    def purchase_plan(self, observation, candidate, booking=None, **kwargs):
+        if CLAIM_WITH_CONFIRM and getattr(self, "pending_claim", None):
+            observation = dict(observation, hotel_fee=0)  # the waiver completes together with the confirmation
+        return super().purchase_plan(observation, candidate, booking, **kwargs)
+
     def batch(self, actions):
         if self.world.finished:
             # The horizon can pass during a sequence of actions; refuse the rest instead of raising.
@@ -2087,6 +2093,14 @@ class LateSalesController(_Controller):
             if not actions and not getattr(self, "pending_claim", None):
                 return []
         claim = getattr(self, "pending_claim", None)
+        if claim and CLAIM_WITH_CONFIRM and actions and not any(action.get("tool") == "confirm" for action in actions):
+            observation = self.world.observe()
+            deadline = observation.get("booking_deadline")
+            # Only three minutes remain for hold (1) + confirm (2): the claim waits and rides with the confirmation.
+            if (deadline is not None and 3 <= deadline - observation["virtual_minute"] < 5
+                    and self.active(observation) is None
+                    and not any(action.get("tool") == "finish" for action in actions)):
+                claim = None
         if claim:
             self.pending_claim = None
             claim_action = _action("claim", **claim)
