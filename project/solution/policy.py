@@ -773,7 +773,7 @@ FORMS = {
  "A1": ("clock", "flat arrival time"),
  "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
  "A3": ("mode,price,above,atmost,other", "mode tickets: above if fare>price else atmost; other modes: other"),
- "A4": ("mode,then,else", "then for mode tickets, else for other modes"),
+ "A4": ("mode,then,else", "one mode has its own deadline (then, e.g. an earlier coach cutoff); every other mode uses else"),
  "A5": ("mode,price,then,else", "then for a mode ticket with fare<=price; else else"),
  "R0": ("", "cancellation forbidden"),
  "R1": ("retained", "flat retained amount"),
@@ -976,7 +976,7 @@ _prepare()
 TYPED_CALLS = True
 TYPED_INTRO = (
     "Pick ONE form per key and fill its slots from the current sources: `ID | value | value ...` in the slot order listed. "
-    "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER if no form fits. "
+    "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER only if no form fits: a different deadline or ceiling for one mode is still A4 or B7. "
     "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
     "cancellation forbidden). Amendments change only what they state; keep every other condition."
