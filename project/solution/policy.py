@@ -1480,7 +1480,8 @@ TRANSFER_RISK = True            # a forecast that a terminal's transfer becomes 
 WAIT_FOR_NOTICE_HOLD = True      # nothing acceptable now but one would be after the notice: hold it, wait, do not buy a poor ticket
 PLACEHOLDER_BOOKING = True        # waiting for a notice near the first-service deadline: buy a cheap placeholder in time
 RESCUE_LATE_BOOKING = False      # a late booking and nothing acceptable: switch to a ticket that is on time even over the ceiling
-AMENDMENT_SLACK_FIRST = False     # reactive case: an announced later update tends to tighten the deadline, so take the earliest-arriving first ticket
+AMENDMENT_SCORE = True           # reactive first ticket: prefer the one that survives most plausible announced updates
+AMENDMENT_SLACK_FIRST = True      # reactive case: an announced later update tends to tighten the deadline, so take the earliest-arriving first ticket
 REMEMBER_NOTICE_TIMES = True     # keep an announced notice minute even if a later source version no longer lists it
 WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyond the announced estimate
 HEDGE_AFFORDABLE_FIRST = True    # with a pending forecast, pick the exposed first ticket so that the backup hold stays affordable under the current ceiling
@@ -1739,7 +1740,15 @@ class LateSalesController(_Controller):
         amendment_ahead = (AMENDMENT_SLACK_FIRST and booking is None and observation.get("difficulty") == "reactive"
                            and not any(n.get("kind") == "user_update" for n in observation.get("notices", []))
                            and any("partial changes later" in str(n.get("text", "")) for n in observation.get("notices", [])))
+        scores = {}
+        if amendment_ahead and AMENDMENT_SCORE:
+            for plan in plans:
+                try:
+                    scores[plan["option"]["id"]] = self.amendment_score(observation, plan)
+                except Exception:
+                    scores[plan["option"]["id"]] = 0
         plans.sort(key=lambda plan: (not plan["preferred"], not self.weather_robust(plan["option"]),
+                                     -scores.get(plan["option"]["id"], 0),
                                      (plan["option"]["arrival_minute"] if (SLACK_FIRST and not self.weather_robust(plan["option"])) or amendment_ahead else 0),
                                      plan["expense"], plan["loss"], plan["option"]["arrival_minute"]))
         if booking and self.keep_valid(observation, booking):
@@ -1814,6 +1823,37 @@ class LateSalesController(_Controller):
                             and not plan.get("last_resort") and hedged(plan)):
                         return plan
         return plans[0] if plans else None
+
+    def amendment_score(self, observation, plan):
+        """A reactive case announces partial changes later; the public updates tighten the arrival deadline by 60 to 95
+        minutes and raise the ceiling. Count in how many such updates this first ticket still works (it arrives in time,
+        or it can be cancelled and replaced within the new ceiling given its own cancellation terms)."""
+        program = self.program
+        if not (isinstance(program["budget_limit"], (int, float)) and isinstance(program["arrival_deadline"], (int, float))):
+            return 0
+        offer, now = plan["option"], self.world.now
+        booking = dict(offer, id="planned-booking", option_id=offer["id"], kind="transport", status="confirmed",
+                       held_at=now + 1, confirmed_at=now + 3)
+        imagined = _copy.deepcopy(observation)
+        imagined["virtual_minute"] = 18
+        imagined["hotel_fee"] = 0
+        imagined["net_transport_spend_usd"] += offer["price"]
+        imagined["bookings"] = list(imagined["bookings"]) + [booking]
+        solved = 0
+        try:
+            for tighten in (60, 70, 85, 95):
+                for raise_by in (10, 30, 50, 70):
+                    self.program = dict(program, budget_limit=program["budget_limit"] + raise_by,
+                                        arrival_deadline=program["arrival_deadline"] - tighten)
+                    if self.keep_valid(imagined, booking, at=20) or any(
+                            candidate["id"] != offer["id"] and (
+                                self.purchase_plan(imagined, candidate, booking) is not None
+                                or self.purchase_plan(imagined, candidate, booking, at=17) is not None)  # parallel cancel
+                            for candidate in self.candidates(observation)):
+                        solved += 1
+        finally:
+            self.program = program
+        return solved
 
     def parallel_rebook_plans(self, observation, booking, sequential):
         """Rebooking normally holds the replacement (1 minute) before cancelling (2 minutes). When a refund depends on
