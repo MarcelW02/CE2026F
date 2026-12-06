@@ -772,9 +772,9 @@ FORMS = {
  "B9": ("mode,delay,base,else", "base + refunds credited so far if delay[mode]>=delay else else"),
  "A1": ("clock", "flat arrival time"),
  "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
- "A3": ("mode,price,above,atmost,other", "the deadline for mode tickets depends on the fare (above if fare>price else atmost); every other mode: other"),
+ "A3": ("mode,price,above,atmost,other", "THREE deadlines: mode tickets get above if fare>price else atmost; every other mode: other"),
  "A4": ("mode,then,else", "one mode has its own deadline (then, e.g. an earlier coach cutoff); every other mode uses else"),
- "A5": ("mode,price,then,else", "then for a mode ticket with fare<=price; else else"),
+ "A5": ("mode,price,then,else", "exactly TWO deadlines: then for a mode ticket with fare<=price; else for everything else"),
  "R0": ("", "cancellation forbidden"),
  "R1": ("retained", "flat retained amount"),
  "R2": ("mode,dmode,delay,minute,then,else", "exposed mode ticket: then if delay[dmode]>=delay and cancellation completes by minute; else else"),
@@ -1027,6 +1027,45 @@ def typed_schema(expression_keys, fact_keys, full):
     return strict_object(properties)
 
 
+CHECK_CLOCKS = True
+_CLOCK = re.compile(r"(?<![\d:.])(\d{1,2})(?:[:.h](\d{2}))?\s*([ap])\.?m\b\.?|(?<![\d:.])(\d{1,2})[:h](\d{2})(?![\d])")
+
+
+_SIDE = re.compile(r"\b(?:begins|starts|optional|coffee|lunch|dinner|breakfast|reception|social|ignore|irrelevant|obsolete|earlier|previous|replaced|old|colleague|hotel)\b", re.I)
+
+
+def text_clocks(text):
+    found = set()
+    kept = " ".join(sentence for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text or "") if not _SIDE.search(sentence))
+    for match in _CLOCK.finditer(kept):
+        if match[3]:
+            hour, minute = int(match[1]) % 12, int(match[2] or 0)
+            hour += 12 if match[3].lower() == "p" else 0
+        else:
+            hour, minute = int(match[4]), int(match[5])
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            found.add(hour * 60 + minute)
+    return found
+
+
+def unused_clocks(scoped, answer):
+    """Clock times written in the arrival document that the typed answer does not contain ([] when it uses them all)."""
+    source = (((scoped.get("observation") or {}).get("operational_sources") or {}).get("arrival_deadline") or {}).get("id")
+    texts = [doc.get("text", "") for doc in scoped.get("documents", []) if doc.get("id") == source]
+    wanted = set().union(*(text_clocks(text) for text in texts)) if texts else set()
+    if not wanted or not isinstance(answer, str):
+        return []
+    values = set()
+    match = re.match(r"\s*([A-Za-z]\d+)\b[\s|:(,;]*(.*?)\)?\s*$", answer.strip().strip("`"), re.S)
+    if not match:
+        return []
+    for piece in (match[2].split("|") if "|" in match[2] else re.split(r"\s*[;,]\s*", match[2])):
+        value = parse_value(piece)
+        if isinstance(value, (int, float)):
+            values.add(int(value))
+    return ["%02d:%02d" % divmod(minute, 60) for minute in sorted(wanted - values)]
+
+
 def typed_response(api, settings, instructions, scoped, expression_keys, fact_keys, full, label):
     """One typed call for the requested keys; None when it cannot be used (the caller then asks the native way)."""
     if not TYPED_CALLS:
@@ -1041,6 +1080,19 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
         scoped = dict(scoped, observation=observation)
     reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys), scoped, schema,
                      label)
+    if CHECK_CLOCKS and "arrival_deadline" in expression_keys:
+        try:
+            missing = unused_clocks(scoped, reply.get("arrival_deadline"))
+            if missing:
+                hint = ("\n\nCHECK: the arrival document states these times, which your answer did not use: %s. Every deadline "
+                        "the document states belongs in the form (a deadline that depends on both mode and fare has THREE deadlines "
+                        "and is A3; A5 has only two). Answer again; only the amended parts may be dropped." % ", ".join(missing))
+                again = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
+                                 label)
+                if not unused_clocks(scoped, again.get("arrival_deadline")):
+                    reply = again
+        except Exception:
+            pass
     try:
         result = {}
         for key in ("budget_limit", "arrival_deadline"):
