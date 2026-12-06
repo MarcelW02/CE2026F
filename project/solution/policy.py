@@ -4,51 +4,17 @@ Keep additional policy functions/classes here. Model calls use api.json/api.deci
 all actions must use the supplied world interface. Do not import the evaluator,
 read future events, inspect _spec/_rules, or choose actions by case-ID lookup.
 """
-from collections import defaultdict
-from framework.common import ResponseFailure, object_schema
-from framework.contract_interpreter import (BOOLEAN_VARIABLES, NUMBER_VARIABLES, STRING_VARIABLES,
-                                            compile_contract, normalize_response)
-from framework.contract_policy import Controller
-from framework.operational_expressions import validate_expression
 from framework.fp_agents import run_travel_agent as supplied_agent, travel_route
 from framework.fp_world import FP_TOOL_DURATIONS
+from framework.operational_expressions import validate_expression
+from framework.contract_interpreter import NUMBER_VARIABLES, STRING_VARIABLES, BOOLEAN_VARIABLES
 from copy import deepcopy
+import copy
+from framework.contract_policy import Controller
+from framework.contract_interpreter import compile_contract, normalize_response, role_source_ids
 import ast
 import json
 import re
-from types import SimpleNamespace
-
-
-def interpret_with_consent_references(api, settings, instructions, payload, schema, label):
-    observation = {key: payload["observation"][key]
-                   for key in ("virtual_minute", "tier", "notices", "operational_sources")}
-    payload = dict(payload, observation=observation)
-    notices = payload["observation"]["notices"]
-    # shortcut: alias the standard consent format, extend coverage if other formats cause copying errors.
-    token_pattern = r"\bconsent-[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b"
-    tokens = dict.fromkeys(token for notice in notices
-                           for token in re.findall(token_pattern, notice["text"]))
-    if not tokens or any("[CONSENT_REF_" in notice["text"] for notice in notices):
-        return api.json(settings, instructions, payload, schema, label)
-
-    references = {token: f"[CONSENT_REF_{index}]" for index, token in enumerate(tokens, 1)}
-    payload = deepcopy(payload)
-    for notice in payload["observation"]["notices"]:
-        notice["text"] = re.sub(token_pattern, lambda match: references[match[0]], notice["text"])
-    if previous := payload.get("previous"):
-        facts = previous["facts"]
-        facts["consent"] = references.get(facts["consent"], facts["consent"])
-    instructions += (
-        "\nA bracketed CONSENT_REF token stands for the literal code at that position. "
-        "If the applicable approval uses one, copy the complete bracketed token "
-        "into facts.consent. Determine approval scope and amendments as usual."
-    )
-    response = api.json(settings, instructions, payload, schema, label)
-    codes = {reference: code for code, reference in references.items()}
-    facts = response["facts"]
-    selected = facts["consent"]
-    reference = f'[{selected.strip().strip("[]")}]'
-    return dict(response, facts=dict(facts, consent=codes.get(reference, selected)))
 
 
 def choose_offer_with_decisions(observation, trip_state, offers, api):
@@ -90,146 +56,120 @@ def route(observation, memory):
     return travel_route(observation, memory)
 
 
-def pack_observed_packet(payload):
-    """Factor offer fields shared by every row, preserving the observed values."""
-    offers = payload["offers"]
-    if not offers:
-        return payload
-    fields = list(dict.fromkeys(key for offer in offers for key in offer))
-    common = {key: offers[0][key] for key in fields if key in offers[0]
-              and all(key in offer and offer[key] == offers[0][key] for offer in offers)}
-    columns = [key for key in fields if key not in common]
-    # Missing and explicit null values are distinct in the source packet.
-    missing = {"absent": True}
-    if any(offer.get(key) == missing for offer in offers for key in columns):
-        return payload
-    rows = [[offer.get(key, missing) for key in columns] for offer in offers]
-    return dict(payload, offers=dict(shared=common, columns=columns, rows=rows))
+_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 
 
-def offer_references(payload, shape):
-    """Use short, reversible aliases for opaque observed offer identifiers."""
-    identifiers = [offer["id"] for offer in payload["offers"]]
-    candidates = [identifier for identifier in identifiers
-                  if len(identifier) >= 12 and any(c.isdigit() for c in identifier)
-                  and re.fullmatch(r"[\w-]+", identifier)]
-    aliases = {identifier: f"@O{index}@" for index, identifier in enumerate(candidates)}
-    if not aliases or re.search(r"@O\d+@", json.dumps(payload)):
-        return payload, shape, {}
-
-    pattern = re.compile(r"(?<![\w-])(?:" + "|".join(
-        re.escape(item) for item in sorted(aliases, key=len, reverse=True)) + r")(?![\w-])")
-
-    def replace(value):
-        if isinstance(value, str):
-            return pattern.sub(lambda match: aliases[match[0]], value)
-        if isinstance(value, list):
-            return [replace(item) for item in value]
-        if isinstance(value, dict):
-            return {key: replace(item) for key, item in value.items()}
-        return value
-
-    schema = deepcopy(shape)
-    groups = schema["properties"]["refund_groups"]["items"]["properties"]["offer_ids"]["items"]
-    groups["enum"] = [aliases.get(identifier, identifier) for identifier in groups["enum"]]
-    return replace(payload), schema, {alias: identifier for identifier, alias in aliases.items()}
+def _literal_approval(selected, notices):
+    """Recover the spelling of the identifier selected by the interpreter."""
+    if not isinstance(selected, str):
+        return selected
+    observed = {word for notice in notices for word in _TOKEN.findall(notice["text"])}
+    if selected in observed:
+        return selected
+    identifiers = {word for word in observed if any(ch.isdigit() for ch in word)
+                   and any(ch.isalpha() for ch in word)}
+    selected_words = _TOKEN.findall(selected)
+    exact = identifiers.intersection(selected_words)
+    if len(exact) == 1:
+        return exact.pop()
+    if len(selected_words) == 1 and any(ch.isdigit() for ch in selected):
+        matches = [
+            word for word in identifiers
+            if (len(word) == len(selected) + 1 and word.startswith(selected))
+            or word.endswith(("-" + selected, "_" + selected))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return selected
 
 
-def restore_offer_references(value, references):
-    if isinstance(value, str):
-        return references.get(value, value)
-    if isinstance(value, list):
-        return [restore_offer_references(item, references) for item in value]
-    if isinstance(value, dict):
-        return {key: restore_offer_references(item, references) for key, item in value.items()}
-    return value
+def _explicit_waiver(documents):
+    """Read an unambiguous current bulletin with explicitly labelled evidence."""
+    sources = {doc["id"]: doc for doc in documents}
+    bulletin = sources.get("hotel-bulletin")
+    terms = sources.get("hotel-terms", {})
+    if not bulletin or bulletin["id"] not in terms.get("related", []):
+        return None
+    text = bulletin["text"]
+    if re.search(r"\b(?:if|unless|except|archived|old|expired|superseded|previous|revoked|instead|not)\b", text, re.I):
+        return None
+    token = r"([\w-]+)(?=\s*(?:[,.;]|$|\bwith\b|\band\b|\bbefore\b))"
+    def values(label):
+        return re.findall(r"\b(?:" + label + r")\s*(?:[:=]\s*|\s+)" + token, text, re.I)
+    topics = values(r"evidence\s+type|(?:claim|evidence)\s+topic")
+    codes = values(r"(?:proof\s+)?code")
+    versions = re.findall(r"\bversion\s*[:=]?\s*(\d+)\b", text, re.I)
+    if len(topics) == len(codes) == len(versions) == 1 and int(versions[0]) == bulletin["version"]:
+        return {"topic": topics[0], "code": codes[0], "version": bulletin["version"]}
+    return None
 
 
-INITIAL_INSTRUCTIONS = """Compile the observed lead-outbound agreement into this executable schema.
-- budget_limit: TOTAL authorized expense, including retained charges, deposits and hotel fee. The planner counts actual expenses; only subtract when the source defines the ceiling that way.
-- arrival_deadline: client-site deadline as local clock minutes (HH*60+MM). Planner adds transfer to arrival, never subtract transfer from the deadline. A mode concession applies only to that mode. Preserve exceptions to exceptions.
-- refund_groups: assign each offer exactly once, using its linked source and version. Resolve the most specific matching carrier, mode or offer clause before grouping identical rules. Return dollars kept, 0 for full refund, null when cancellation is forbidden. Base fee/change fields apply where the source leaves a gap. Terms freeze at purchase and are evaluated at cancellation completion.
-- facts: exact current outbound approval token, access requirement, exclusions, mode preference, mode transfers and current bulletin's evidence type, code and version. For each uncertain delay, make a forecast row. The at field is the announced time of the FINAL upcoming notice that will reveal whether that particular delay occurs. Read the sentence scheduling that report; use that virtual minute even when the warning arrived earlier. Do not use the now minute, warning issue minute, recovery sales cutoff or hold expiry. Null only if the source leaves a field unspecified. Until realization keep facts.weather zero for the predicted delays. Apply actual delays only to the affected mode and exposure.
-Return the numeric ceiling or clock deadline, never a Boolean check of price or arrival. Example: a USD 210 ceiling yields 210, and a 10:55 client deadline yields 655. For conditional limits use the conditions solely under if.when. Use literal numbers/booleans/strings and {"var":"state.now"} for variables. Use schema operators. Put numeric thresholds in if branches; use op/when/then/else for if. 'sub' takes two args and 'in' takes a list on the right. candidate is the proposed offer or hold (confirmed ticket when checking arrival), booking is the current ticket, both refer to the cancelled ticket when evaluating refunds. item is bound only inside an offers/holds quantifier. holds contains only live holds at completion; filter it to the conditions stated in the source. A replacement hold need not match the cancelled ticket ID. state.now is virtual action-completion minute. state amounts are actual ledger amounts. meeting_arrival includes transfer. Use the current source versions and apply scope exactly; avoid guessing missing events or returning prose."""
+def _repair_contract(api, settings, instructions, payload, schema, label, answer):
+    """Collect independent defects before requesting one typed patch."""
+    from jsonschema import Draft202012Validator
+    properties = {}
+    errors = {}
+    fields = schema["properties"]
+
+    def check(slot, value, kind, node):
+        try:
+            validate_expression(value, result_kind=kind)
+        except ValueError as error:
+            properties[slot] = node
+            errors[slot] = str(error)
+            return False
+        return True
+
+    for field in ("budget_limit", "arrival_deadline"):
+        check(field, answer.get(field), "number", fields[field])
+
+    offers = {offer["id"]: [] for offer in payload["offers"]}
+    for group in answer["refund_groups"]:
+        for key in group["offer_ids"]:
+            if key in offers:
+                offers[key].append(group["retained"])
+    retained = fields["refund_groups"]["items"]["properties"]["retained"]
+    refund_slots = {}
+    for index, (key, values) in enumerate(offers.items()):
+        slot = f"retained_{index}"
+        if len(values) != 1:
+            properties[slot] = retained
+            errors[slot] = "Exactly one retained-charge rule is required for this ticket."
+        elif check(slot, values[0], "refund", retained):
+            continue
+        refund_slots[slot] = key
+
+    fact_slots = {}
+    for field, node in fields["facts"]["properties"].items():
+        value = answer["facts"].get(field)
+        if (not Draft202012Validator(node).is_valid(value)
+                or field in ("transfer", "weather") and any(amount < 0 for amount in value.values())):
+            slot = "fact_" + field
+            properties[slot] = node
+            errors[slot] = "Read the current fact from the governing source."
+            fact_slots[slot] = field
+
+    if properties:
+        packet = dict(_evidence_packet(payload), errors=errors, refund_tickets=refund_slots)
+        shape = dict(schema, properties=properties, required=list(properties))
+        patch = api.json(settings, instructions + "\nCorrect every requested field from the "
+                         "current evidence. Each retained slot refers to its mapped ticket. "
+                         "Return typed expressions, preserving every applicable exception.",
+                         packet, shape, dict(label, repair_fields=list(properties)))
+        for field in ("budget_limit", "arrival_deadline"):
+            if field in patch:
+                answer[field] = patch[field]
+        for slot, field in fact_slots.items():
+            answer["facts"][field] = patch[slot]
+        for slot, key in refund_slots.items():
+            offers[key] = [patch[slot]]
+    answer["refund_groups"] = [dict(offer_ids=[key], retained=values[0])
+                               for key, values in offers.items()]
+    normalize_response(answer, payload["offers"])
+    return answer
 
 
-def pack_initial_documents(documents):
-    if any(set(doc) != {"id", "version", "title", "text", "related"} for doc in documents):
-        return documents
-    indexed = {doc["id"]: [doc["version"], doc["title"], doc["text"], *doc["related"]]
-               for doc in documents}
-    return indexed if len(indexed) == len(documents) else documents
-
-
-def collapses_observed_budget(response, payload):
-    if type(response["budget_limit"]) not in (int, float):
-        return False
-    ref = payload["observation"]["operational_sources"]["budget_limit"]
-    text = next((doc["text"] for doc in payload["documents"]
-                 if doc["id"] == ref["id"] and doc["version"] == ref["version"]), "")
-    amounts = re.findall(r"(?:\bUSD\s+|\$)(\d+(?:,\d{3})*(?:\.\d+)?)", text, re.IGNORECASE)
-    return len({float(amount.replace(",", "")) for amount in amounts}) > 1
-
-
-def observed_clocks(payload, key="arrival_deadline"):
-    ref = payload["observation"]["operational_sources"][key]
-    text = next((doc["text"] for doc in payload["documents"]
-                 if doc["id"] == ref["id"] and doc["version"] == ref["version"]), "")
-    clock_pattern = r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])"
-    if re.search(r"\d\s*(?:a\.?m\.?|p\.?m\.?)\b", text, re.IGNORECASE):
-        return {}
-    return {m[0]: 60 * int(m[1]) + int(m[2]) for m in re.finditer(clock_pattern, text)}
-
-
-def restore_deadline(expression, clocks):
-    if isinstance(expression, list):
-        return [restore_deadline(child, clocks) for child in expression]
-    if not isinstance(expression, dict):
-        return expression
-    if expression.keys() == {"clock"}:
-        return clocks[expression["clock"]]
-    return {key: restore_deadline(child, clocks) for key, child in expression.items()}
-
-
-INFIX_INSTRUCTIONS = """Compile current linked travel rules. Output b and a as expression strings.
-b is the TOTAL authorized ceiling including fees. The planner counts costs against it.
-Use the stated limit directly; subtract expenses only if the source defines that formula.
-a is the binding deadline at the client in minutes since midnight. The planner adds
-transfer to terminal arrival. Copy an explicit source clock as clock("HH:MM"); Python converts it.
-Use plain numeric values for derived durations. Never subtract transfer from a client-site deadline.
-A comparison cutoff or early incentive is not an arrival obligation. Preserve nested
-exceptions with their complete mode, price, time and carrier scope.
-
-Use Python expression syntax: literals, dotted variables, +, -, min(), max(),
-comparisons including in, and/or/not, and value if condition else other.
-Use exists("holds", condition) or minimum("offers", condition, value, fallback).
-item exists only inside its quantifier. candidate is the proposed ticket; booking is
-the existing purchase. Compare option_id when relating a purchase or hold to an offer.
-At cancellation candidate and booking both refer to the cancelled ticket. Do not assume
-a replacement must be the same ticket. Holds already contain only live holds.
-Offers include available offers and the candidate's valid held quote. state.now is
-the action completion minute. state.weather.MODE is actual delay. state.retained_fees
-is retained cancellation cost; state.total_refunds is refunded money. Use
-candidate.meeting_arrival for client arrival. Other documented fields keep their names.
-
-Output rules as distinct retained-dollar expressions. Use 0 for a full refund and
-None when cancellation is forbidden. Map each offer row to its zero-based rule index
-in r. Match each offer to its own linked fare clause, using base terms only for gaps.
-Do not put redundant checks of the current offer ID in the rule. Never test expiry of a live hold. Terms freeze at
-purchase; evaluate their conditions at cancellation.
-
-Copy consent and waiver proof verbatim. waiver.topic is the name of the evidence item
-the bulletin asks the traveler to present. Copy its code and version from that bulletin.
-Transfer adds to terminal arrival. Copy carrier exclusions, access and mode preference.
-Actual weather is zero until observed. Include a forecast only for a mode with an
-unresolved possibility reported in the evidence. Report possible delay, probability
-and the final operating report minute, distinct from issue or backup sale cutoff time.
-Use null for unannounced quantities within a reported forecast. Use an empty list
-when there are no forecasts. Compile rules without selecting an offer.
-"""
-
-
-def decode_infix(source, clocks=None, *, fare_base=False):
+def decode_infix(source, clocks=None):
     """Translate a bounded expression subset without executing Python."""
     if len(source) > 2400:
         raise ValueError("Expression exceeds the compiler limit")
@@ -241,6 +181,10 @@ def decode_infix(source, clocks=None, *, fare_base=False):
             return node.value
         if isinstance(node, ast.Name) and node.id in {"true", "false", "null"}:
             return {"true": True, "false": False, "null": None}[node.id]
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            shorthand = "state." + ast.unparse(node)
+            if shorthand in NUMBER_VARIABLES:
+                return {"var": shorthand}
         if isinstance(node, ast.Attribute):
             name = ast.unparse(node)
             if name in NUMBER_VARIABLES or name in STRING_VARIABLES or name in BOOLEAN_VARIABLES:
@@ -249,6 +193,15 @@ def decode_infix(source, clocks=None, *, fare_base=False):
             return [parse(item) for item in node.elts]
         if isinstance(node, ast.IfExp):
             return dict(op="if", when=parse(node.test), then=parse(node.body), **{"else": parse(node.orelse)})
+        if (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and len(node.values)==2
+                and isinstance(node.values[0], ast.BoolOp) and isinstance(node.values[0].op, ast.And)):
+            terms=node.values[0].values
+            value=parse(terms[-1])
+            default=parse(node.values[1])
+            if type(value) in (int,float) and value!=0 and type(default) in (int,float):
+                predicates=[parse(term) for term in terms[:-1]]
+                when=predicates[0] if len(predicates)==1 else dict(op="and",args=predicates)
+                return {"op":"if","when":when,"then":value,"else":default}
         if isinstance(node, ast.BoolOp):
             return dict(op="and" if isinstance(node.op, ast.And) else "or",
                         args=[parse(item) for item in node.values])
@@ -287,8 +240,6 @@ def decode_infix(source, clocks=None, *, fare_base=False):
                     pool = token
             args = [pool if index == 0 and pool is not None else parse(arg)
                     for index, arg in enumerate(node.args)]
-            if fare_base and name == "base" and not args:
-                return {"base_retention": True}
             if name == "clock" and len(args) == 1 and isinstance(args[0], str) and args[0] in (clocks or {}):
                 return clocks[args[0]]
             if name in {"min", "max"} and args:
@@ -305,1386 +256,1599 @@ def decode_infix(source, clocks=None, *, fare_base=False):
         raise ValueError("Invalid rule expression") from error
 
 
-def client_deadline_value(expression):
-    """Recover the numeric endpoint from an equivalent planner comparison."""
-    if not isinstance(expression, dict):
-        return expression
-    op = expression.get("op")
-    if op == "if":
-        return dict(expression, then=client_deadline_value(expression["then"]),
-                    **{"else": client_deadline_value(expression["else"])})
-    candidate_clock = {"var": "candidate.meeting_arrival"}
-    if op == "le" and expression["left"] == candidate_clock:
-        return expression["right"]
-    if op == "ge" and expression["right"] == candidate_clock:
-        return expression["left"]
-    return expression
+def _evidence_packet(payload):
+    obs = payload["observation"]
+    packet = {"operational_sources": obs["operational_sources"], "minute": obs["virtual_minute"],
+              "notices": obs["notices"], "documents": {
+                  doc["id"]: [doc["version"], doc["title"], doc["text"], *doc["related"]]
+                  for doc in payload["documents"]}}
+    offers = payload["offers"]
+    if offers:
+        keys = list(dict.fromkeys(k for row in offers for k in row))
+        common = {k: offers[0][k] for k in keys if k in offers[0] and
+                  all(k in row and row[k] == offers[0][k] for row in offers)}
+        columns = [k for k in keys if k not in common]
+        packet["offers"] = dict(shared=common, columns=columns,
+                                rows=[[row.get(k, {"absent": True}) for k in columns] for row in offers])
+    if payload.get("previous"):
+        packet["previous"] = payload["previous"]
+    return packet
 
 
-def written_ceiling_values(payload):
-    ref = payload["observation"]["operational_sources"]["budget_limit"]
-    text = next((doc["text"] for doc in payload["documents"]
-                 if doc["id"] == ref["id"] and doc["version"] == ref["version"]), "")
-    return {float(value.replace(",", "")) for value in
-            re.findall(r"(?:\bUSD\s+|\$)(\d+(?:,\d{3})*(?:\.\d+)?)", text, re.IGNORECASE)}
-
-
-def simple_literal_authorities(payload):
-    if not len(written_ceiling_values(payload)) == len(set(observed_clocks(payload).values())) == 1:
-        return False
-    refs = {(ref["id"], ref["version"]) for ref in payload["observation"]["operational_sources"].values()}
-    authority = "\n".join(doc["text"] for doc in payload["documents"]
-                          if (doc["id"], doc["version"]) in refs)
-    quote_values = {offer[key] for offer in payload["offers"] for key in ("carrier", "mode")}
-    return not any(re.search(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", authority, re.IGNORECASE)
-                   for value in quote_values if value)
-
-
-def decode_grounded_limit(value, clocks, spending_text=""):
-    if type(value) in (int, float):
-        return value
-    value = value.strip()
-    if value in clocks:
-        return clocks[value]
-    money = r"(?:\bUSD\s+|\$)(\d+(?:,\d{3})*(?:\.\d+)?)"
-    if spending_text and (match := re.fullmatch(money, value, re.IGNORECASE)):
-        amount = float(match[1].replace(",", ""))
-        observed = {float(written.replace(",", ""))
-                    for written in re.findall(money, spending_text, re.IGNORECASE)}
-        if amount not in observed:
-            raise ValueError("Currency literal is absent from the operative authority")
-        return amount
-    return decode_infix(value, clocks)
-
-
-def policy_evidence(packet):
-    """Join authoritative slots to observed documents before semantic compilation."""
-    observation = packet["observation"]
-    documents = {(doc["id"], doc["version"]): doc for doc in packet["documents"]}
-    if len(documents) != len(packet["documents"]):
-        raise ValueError("Ambiguous source version")
-    linked = defaultdict(list)
-    for field, ref in observation["operational_sources"].items():
-        linked[ref["id"], ref["version"]].append(field)
-    if not linked.keys() <= documents.keys():
-        raise ValueError("Missing operative authority")
-    authorities = [
-        dict(fields=linked[key], id=key[0], text=doc["text"], related=doc["related"])
-        for key, doc in documents.items() if key in linked
-    ]
-    supporting = pack_initial_documents([doc for key, doc in documents.items() if key not in linked])
-    texts = [doc["text"] for doc in documents.values()]
-    texts.extend(notice["text"] for notice in observation["notices"])
-    source_text = "\n".join(texts)
-    offer_ids = [offer["id"] for offer in packet["offers"]
-                 if re.search(r"(?<![\w-])" + re.escape(offer["id"]) + r"(?![\w-])", source_text)]
-    return dict(authorities=authorities, supporting=supporting,
-                notices=observation["notices"], observed_offer_ids=offer_ids)
-
-
-def decode_booking_slot(field, draft, clocks, spending_text=""):
-    if field == "budget_limit" and isinstance(draft, str) and draft.strip() in clocks:
-        raise ValueError("A budget is expressed in dollars")
-    expression = decode_grounded_limit(draft, clocks, spending_text)
-    if field == "arrival_deadline":
-        expression = client_deadline_value(expression)
-    validate_expression(expression, result_kind="number")
-    return expression
-
-
-def decision_rows_source(value):
-    if not isinstance(value, str) or " => " not in value:
-        return value
-    rows = [line.strip().split(" => ", 1) for line in value.splitlines() if line.strip()]
-    if not rows or any(len(row) != 2 or not all(row) for row in rows):
-        raise ValueError("A decision row needs a test and a result")
-    if rows[-1][0] != "otherwise" or any(row[0] == "otherwise" for row in rows[:-1]):
-        raise ValueError("A decision rule must end with a single ordinary result")
-    source = rows[-1][1]
-    for condition, result in reversed(rows[:-1]):
-        source = f"({result}) if ({condition}) else ({source})"
-    return source
-
-
-def numeric_envelope(expression):
-    """Prove value bounds without assuming which condition will activate."""
-    if type(expression) in (int, float):
-        return expression, expression
-    if not isinstance(expression, dict):
+def _explicit_deadline(payload, prior=None):
+    """Convert a single direct client deadline. Leave further qualifications to interpretation."""
+    obs = payload["observation"]
+    ref = obs["operational_sources"]["arrival_deadline"]
+    if any(n["kind"] != "initial_request" for n in obs["notices"]):
+        if not prior:
+            return None
+        old = prior["observation"]
+        old_ref = old["operational_sources"]["arrival_deadline"]
+        new = obs["notices"][len(old["notices"]):]
+        if (old_ref["id"] != ref["id"] or old_ref["version"] >= ref["version"]
+                or obs["notices"][:len(old["notices"])] != old["notices"]
+                or len(new) != 1 or new[0]["kind"] not in {"user_update", "document_update"}):
+            return None
+        notice = new[0]["text"]
+        target = r"\b(?:read|see|check|consult|follow|refer to)\s+(?:(?:the|current|updated|revised)\s+)*" + re.escape(ref["id"]) + r"(?![\w-])"
+        if (not re.search(target,notice,re.I)
+                or re.search(r"\d|\b(?:if|except|unless|not|ignore|instead|minutes?|hours?|offset)\b",notice,re.I)):
+            return None
+    doc = next((d for d in payload["documents"] if d["id"] == ref["id"]), None)
+    if not doc or doc["related"] or doc["version"] != ref["version"]:
         return None
-    op = expression.get("op")
-    if op == "if":
-        branches = [numeric_envelope(expression[key]) for key in ("then", "else")]
-        if all(bound is not None for bound in branches):
-            return min(bound[0] for bound in branches), max(bound[1] for bound in branches)
-    if op in {"min", "max"}:
-        bounds = [numeric_envelope(child) for child in expression["args"]]
-        if all(bound is not None for bound in bounds):
-            combine = min if op == "min" else max
-            return combine(bound[0] for bound in bounds), combine(bound[1] for bound in bounds)
+    sentences = [part.strip().lower() for part in re.split(r"[.!?;]", doc["text"]) if part.strip()]
+    if not sentences:
+        return None
+    # A second clause is safe only when it expressly keeps the appointment unchanged.
+    if any(not re.fullmatch(r"[a-z ]+ (?:does not|doesn't) (?:change|alter) (?:the |our )?(?:appointment|deadline|meeting time)", part)
+           for part in sentences[1:]):
+        return None
+    clause = sentences[0]
+    pattern = (r"(?:please )?(?:arrive at|reach|be at|the client needs me (?:at|there))"
+               r"(?: (?:the |our )?(?:client(?: site)?|office|meeting|reception))? by "
+               r"([01]?\d|2[0-3]):([0-5]\d)"
+               r"(?:,? (?:after|including) (?:the )?(?:current |terminal )?transfer(?: from the terminal)?)?")
+    match = re.fullmatch(pattern, clause)
+    return int(match[1])*60 + int(match[2]) if match else None
+
+
+def _flat_budget(prose):
+    """Recognize a trip-wide amount followed only by ledger inclusions or explicit preservation."""
+    sentences = [x.strip() for x in re.split(r"[;!?]|\.(?=\s|$)", prose.lower()) if x.strip()]
+    if not sentences:
+        return False
+    head = re.fullmatch(r"(.+?)(?:usd\s*|\$\s*)\d+(?:,\d{3})*(?:\.\d+)?(.*)",sentences[0])
+    if not head:
+        return False
+    prefix = re.sub(r"\bfor (?:the|this|our|my) (?:trip|repair|journey)\b","",head[1])
+    allowed = set("a the my our i we have approved approve authorized authorize total additional spending "
+                  "limit budget allowance ceiling cap is capped at up to of for this repair".split()) - {"for"}
+    if not set(re.findall(r"\w+",prefix)) <= allowed:
+        return False
+    suffix = head[2].strip(" ,")
+    if suffix:
+        expense_words = set("including inclusive of all the any and retained ticket charges cancellation "
+                            "deposits still spent hotel fee fees due transport payments".split())
+        if not suffix.startswith(("including ", "inclusive of ")) or not set(re.findall(r"\w+",suffix)) <= expense_words:
+            return False
+    return all(re.fullmatch(r"[a-z ]+ does not (?:increase|reduce|alter|change) (?:this|the) (?:amount|limit|ceiling)", sentence)
+               for sentence in sentences[1:])
+
+
+def _local_fields(payload, prior=None):
+    """Resolve explicit fields separately, keeping ambiguous fields in the paid schema."""
+    obs = payload["observation"]
+    previous = payload.get("previous")
+    delta = []
+    if previous:
+        if not prior:
+            return {}, {}
+        earlier = prior["observation"]["notices"]
+        delta = obs["notices"][len(earlier):]
+        if (obs["notices"][:len(earlier)] != earlier or not delta
+                or any(n["kind"] != "user_update" for n in delta)):
+            return {}, {}
+    elif any(n["kind"] != "initial_request" for n in obs["notices"]):
+        return {}, {}
+    docs = {d["id"]: d for d in payload["documents"]}
+    fields, facts = {}, {}
+    notice = " ".join(n["text"] for n in obs["notices"])
+    profile = docs.get("traveler-profile", {}).get("text", "")
+    modes = r"\b(flight|train|coach)\b"
+    conditions = r"\b(?:unless|except|only|instead|provided|depending|additional restriction|superseded)\b"
+    pref_pattern = r"\b(?:prefer(?:red)?|favor|use a suitable)\s+(?:(?:a|an|suitable|feasible)\s+)*" + modes
+    selections = [set(re.findall(pref_pattern, text.lower())) for text in (notice,profile)]
+    if len(selections[0]) == 1 and selections[0] == selections[1] and not re.search(conditions,profile,re.I):
+        facts["preferred"] = next(iter(selections[0]))
+    access = r"(?:\b(?:require|keep|need)\s+step[- ]free|\bstep[- ]free access is (?:mandatory|required))"
+    if all(re.search(access,t,re.I) and not re.search(r"\b(?:optional|unless|except|not required)\b",t,re.I)
+           for t in (profile,notice)):
+        facts["requires_step_free"] = True
+    carriers = {o["carrier"] for o in payload["offers"]}
+    avoid = r"\b(?:do not use|avoid)\s+([^.;!?]+)"
+    bans = [{m.strip() for m in re.findall(avoid,t,re.I)} for t in (profile,notice)]
+    if bans[0] and bans[0] == bans[1] and bans[0] <= carriers:
+        facts["avoid_carriers"] = sorted(bans[0])
+    elif not any(bans) and re.search(r"\ball (?:listed )?carriers are (?:currently )?(?:permitted|allowed)\b",notice,re.I):
+        if not re.search(r"\b(?:except|unless|banned|excluded|forbidden|blocked)\b",notice+" "+profile,re.I):
+            facts["avoid_carriers"] = []
+    consent = re.findall(r"\b(?:approval|authorization|consent)\s+(?:code\s+)?([\w-]+)",notice,re.I)
+    ids = {w for w in consent if any(c.isdigit() for c in w) and any(c.isalpha() for c in w)}
+    if len(ids)==1 and not re.search(r"\b(?:revoked|withdrawn|expired|alternate|instead|archived)\b",notice,re.I):
+        facts["consent"] = ids.pop()
+    guide = docs.get("transport-guide",{}).get("text","").lower()
+    guide_modes = set(re.findall(modes,guide))
+    durations = set(re.findall(r"\b(\d+)\s*(?:minutes?|mins?)\b",guide))
+    if guide_modes == {"flight","train","coach"} and not re.search(conditions+r"|\b(?:if|until|afterwards|between)\b",guide):
+        if len(durations) == 1:
+            facts["transfer"] = dict.fromkeys(sorted(guide_modes), int(durations.pop()))
+        else:
+            pairs = re.findall(modes+r"\s*[:=]?\s*(\d+)\s*(?:minutes?|mins?)\b",guide)
+            if len(pairs)==3 and {k for k,v in pairs}==guide_modes:
+                facts["transfer"] = {k:int(v) for k,v in pairs}
+    waiver = _explicit_waiver(payload["documents"])
+    if waiver:
+        facts["waiver"] = waiver
+    all_text = " ".join(d["text"] for d in docs.values())+" "+notice
+    if not re.search(r"\b(?:weather|forecast|delay(?:ed|s)?|outlook|storm|disruption warning)\b",all_text,re.I):
+        facts.update(weather=dict.fromkeys(("flight","train","coach"),0), forecasts=[])
+    def money(text):
+        return {float(x.replace(",","")) for x in re.findall(r"(?:\bUSD\s*|\$\s*)(\d+(?:,\d{3})*(?:\.\d+)?)",text,re.I)}
+    ref=obs["operational_sources"]["budget_limit"]
+    budget=docs.get(ref["id"],{})
+    prose=budget.get("text","").lower()
+    values=money(prose)
+    if (budget.get("version")==ref["version"] and not budget.get("related") and len(values)==1 and _flat_budget(prose)
+            and re.search(r"\btotal (?:additional )?(?:spending|limit|allowance|budget)|\bapproved total\b",prose)
+            and not re.search(conditions+r"|\b(?:if|when|until|plus|minus|less|per|reference|remaining|cheapest|minimum|maximum of)\b",prose)):
+        fields["budget_limit"]=values.pop()
+    groups={}
+    for o in payload["offers"]:
+        ref=o["refund_contract_source"]; doc=docs.get(ref["id"],{})
+        if doc.get("version")!=ref["version"] or doc.get("related"):
+            break
+        text=doc["text"].lower()
+        # An ordinary cancellation trigger simply defines the transaction.
+        text=re.sub(r"\bif (?:a|the) ticket is cancel+ed,?\s*","",text)
+        if re.search(conditions+r"|\b(?:if|unless|until|before|after|during|by minute|business|class|carrier|mode|flight|train|coach|partial|nonrefundable|non-refundable|weekday|weekend|otherwise|other than|excluding|excepting|restricted|different|percentage|percent|within|above|below|over|under|certain)\b",text):
+            break
+        statements=[x.strip() for x in re.split(r"[.;\n]",text) if x.strip()]
+        amounts=set()
+        for statement in statements:
+            if re.search(r"\b(?:base|normally)\b",statement):
+                continue
+            if money(statement):
+                unconditional = re.fullmatch(
+                    r"(?:[a-z ]+ )?(?:retain(?:s|ed)?|keep(?:s)?|kept) (?:usd *|\$ *)[\d,.]+"
+                    r"(?: from (?:the |its )?(?:ticket |fare )?price)?"
+                    r"(?: and (?:refunds?|returns?) (?:the )?(?:rest|balance|remainder|remaining fare))?", statement)
+                if not unconditional:
+                    amounts.clear()
+                    break
+                amounts.update(money(statement))
+            if re.search(r"\b(?:full refund|fully refundable)\b",statement):
+                amounts.add(0)
+        if len(amounts)!=1:
+            break
+        amount=amounts.pop()
+        groups.setdefault(amount,[]).append(o["id"])
+    else:
+        if groups:
+            fields["refund_groups"]=[dict(offer_ids=keys,retained=value) for value,keys in groups.items()]
+    if previous:
+        updates = " ".join(n["text"] for n in delta).lower()
+        # Only use newly grounded operational facts; traveler instructions may change implicitly.
+        facts = {k:v for k,v in facts.items() if k in {"waiver","transfer","weather","forecasts"}}
+        if re.search(r"\b(?:waiver|hotel|bulletin|claim)\b", updates):
+            facts.pop("waiver",None)
+        if re.search(r"\b(?:transfer|terminal|connection)\b",updates):
+            facts.pop("transfer",None)
+        earlier_docs = {d["id"]:d for d in prior["documents"]}
+        def same_source(field):
+            reference = obs["operational_sources"][field]
+            return (reference == prior["observation"]["operational_sources"][field]
+                    and docs.get(reference["id"]) == earlier_docs.get(reference["id"]))
+        def confirmed(subject):
+            # Keep each subject and its unchanged predicate inside the same clause.
+            for clause in re.split(r"[.;!?]|\bbut\b", updates):
+                if (re.search(subject,clause)
+                        and re.search(r"\b(?:unchanged|unaffected|unmodified|remain(?:s)? in force)\b",clause)
+                        and not re.search(r"\b(?:not|except|unless|partially|changed|changes|revised|now|moved|earlier|later|increased|decreased|extended|shortened)\b",clause)):
+                    return True
+            return False
+        if same_source("arrival_deadline") and confirmed(r"\b(?:deadline|appointment|arrival rule)\b"):
+            fields["arrival_deadline"] = previous["arrival_deadline"]
+        if same_source("budget_limit") and not confirmed(r"\b(?:budget|ceiling|spending limit)\b"):
+            fields.pop("budget_limit",None)
+        if not confirmed(r"\b(?:fare|refund|cancellation terms)\b"):
+            fields.pop("refund_groups",None)
+    return fields, facts
+
+
+def _single_rule_packet(payload, field):
+    docs = {d["id"]:d for d in payload["documents"]}
+    obs = payload["observation"]
+    ref = obs["operational_sources"][field]
+    if ref["id"] not in docs or docs[ref["id"]]["version"] != ref["version"]:
+        return None
+    selected = {}
+    pending = [ref["id"]]
+    while pending:
+        key = pending.pop()
+        if key in selected:
+            continue
+        if key not in docs:
+            return None
+        doc = docs[key]
+        selected[key] = [doc["title"], doc["text"]]
+        pending.extend(doc["related"])
+        pending.extend(other for other in docs if other != key and other in doc["text"])
+    for k in ("transport-guide", "traveler-profile"):
+        if k in docs:
+            selected.setdefault(k, [docs[k]["title"],docs[k]["text"]])
+    return dict(field=field, governing_source=ref["id"], sources=selected,
+                notices=obs["notices"], offer_fields=sorted({k for o in payload["offers"] for k in o}))
+
+
+MONEY = r"(?:US\$|USD\s*|\$)\s*(\d+(?:\.\d{1,2})?)"
+CLOCK = r"((?:[01]?\d|2[0-3]):[0-5]\d)"
+MODE = {"rail":"train","train":"train","coach":"coach","bus":"coach","air":"flight","flight":"flight"}
+mode_word = "(?:"+"|".join(MODE)+")"
+modes = mode_word + r"(?:(?:\s+and\s+|,\s*)"+mode_word+")*"
+TOTAL = r"(?:the |my )?(?:total (?:outbound |spending )?(?:budget|limit|authority|ceiling)|(?:outbound |spending )?(?:budget|limit|authority|ceiling) in total)"
+PLACE = r"(?:the )?(?:client(?: site)?|office|meeting|reception)"
+def clock(value):
+    hour,minute=map(int,value.split(":"))
+    return hour*60+minute
+
+def bound_text(text, field):
+    # Only complete, recognized clauses can establish a bound. Numbers inside
+    # a predicate are never interpreted as branch outcomes.
+    clauses=[s.strip(" ,") for s in re.split(r"(?<!\d)\.|\.(?!\d)|[;\n]",text.casefold()) if s.strip(" ,")]
+    full=lambda pattern, clause: re.fullmatch(pattern,clause,re.I)
+    if not clauses:return None
+    base=None; outcomes=[];covered=set(); inherited=set(); guards=set()
+    for s in clauses:
+        if field=="budget_limit":
+            if full(r"(?:the |a )?"+MONEY+r" (?:draft|proposal|estimate) (?:was|is) (?:withdrawn|revoked|void)(?: unsigned)?",s):
+                continue
+            if full(r"(?:a |an |the )?(?:preliminary |unconfirmed )?(?:estimate|forecast|warning) (?:carries|grants|confers) no (?:spending )?authority",s):
+                continue
+            # Accounting inclusions name costs already inside the stated total.
+            main, sep, incl=s.partition(", including ")
+            if sep:
+                items=re.split(r",\s*(?:and |or )?|\s+(?:and|or)\s+",incl)
+                if not all(full(r"(?:any |the )?(?:retained (?:charges|fees)|deposits(?: still spent)?|hotel (?:fee|charge)(?: due)?)",v) for v in items):
+                    return None
+            m=full(TOTAL+r" (?:is|equals) "+MONEY,main)
+            if m and base is None:
+                base=float(m[1]);outcomes.append(base);continue
+            if sep:return None
+            # Conditions are typed rather than free-form to prevent trailing
+            # adjustments, partial revocations or additional rules being swallowed.
+            pred=r"(?:a |an )?(?:confirmed|actual|observed) "+mode_word+r" delay of (?:at least|at most|over|under|exactly) \d+ minutes?"
+            m=full(r"(?:raise|lower|change|set) (?:that |the )?(?:total|ceiling|limit|budget) to "+MONEY+r" (?:only )?(?:on|after|with) "+pred,s)
+            if base is not None and m:
+                outcomes.append(float(m[1]));continue
+            return None
+        if full(r"my (?:colleague|companion) is due at (?:the |a )?(?:other|separate) (?:site|office) at "+CLOCK,s):
+            continue
+        m=full(r"(?:be at|arrive at|reach) "+PLACE+r" by "+CLOCK+r"(?: after (?:the )?(?:terminal |ground )?transfer)?",s)
+        if m and base is None and not covered:
+            base=clock(m[1]);outcomes.append(base);covered.update(MODE.values());continue
+        m=full("("+modes+r") passengers (?:may|must) (?:reach "+PLACE+r"|arrive(?: at "+PLACE+r")?) by "+CLOCK,s)
+        if m and base is None:
+            covered={MODE[w] for w in re.findall(mode_word,m[1])};base=clock(m[2]);outcomes.append(base);continue
+        # An inherited cutoff with an exception is incomplete until an absolute
+        # replacement for precisely those modes is seen.
+        guard=(r"(?:there is |there exists )?a (?:live |available )?"+mode_word+r" (?:quote|offer)"+
+               r"(?: of "+MONEY+r" or (?:less|more))?(?: with step-free access)?"+
+               r"(?: reaching "+PLACE+r" by "+CLOCK+r"(?: inclusive)?)?")
+        m=full("("+modes+r") passengers have the same cutoff unless "+guard,s)
+        if m and base is not None and not guards:
+            inherited={MODE[w] for w in re.findall(mode_word,m[1])}
+            if inherited & covered:return None
+            guards=set(inherited);continue
+        m=full(r"only then must ("+modes+r") passengers arrive by "+CLOCK,s)
+        if m and guards and guards=={MODE[w] for w in re.findall(mode_word,m[1])}:
+            outcomes.append(clock(m[2]));covered.update(guards);guards.clear();continue
+        return None
+    if not outcomes or guards or (field=="arrival_deadline" and covered!=set(MODE.values())):return None
+    return min(outcomes), max(outcomes)
+
+def ticket_deadline(text, all_modes):
+    """Compile an absolute cutoff and a mode-specific exception on a live quote."""
+    parts=[s.strip() for s in re.split(r"(?<!\d)\.|\.(?!\d)",text.casefold()) if s.strip()]
+    require(len(parts)==3,"unresolved deadline clauses")
+    base=re.fullmatch("("+modes+r") passengers (?:may|must) (?:reach "+PLACE+r"|arrive(?: at "+PLACE+r")?) by "+CLOCK,parts[0])
+    guard=re.fullmatch("("+modes+r") passengers have the same cutoff unless (?:there is |there exists )?a (?:live |available )?("+mode_word+
+        r") (?:quote|offer) of "+MONEY+r" or (less|more)( with step-free access)? reaching "+PLACE+r" by "+CLOCK+r"(?: inclusive)?",parts[1],re.I)
+    override=re.fullmatch("only then must ("+modes+r") passengers arrive by "+CLOCK,parts[2])
+    require(base and guard and override,"unrecognized deadline condition")
+    named=lambda s:{MODE[x] for x in re.findall(mode_word,s)}
+    default_modes,conditional_modes=named(base[1]),named(guard[1])
+    require(conditional_modes==named(override[1]) and not default_modes & conditional_modes
+            and default_modes|conditional_modes==set(all_modes),"incomplete or conflicting mode scope")
+    def compare(op,subject,value):
+        return dict(op=op,left=dict(var=subject),right=value)
+    filters=[compare("eq","item.mode",MODE[guard[2]]),
+             compare("le" if guard[4]=="less" else "ge","item.price",float(guard[3])),
+             compare("le","item.meeting_arrival",clock(guard[6]))]
+    if guard[5]:filters.append(dict(var="item.step_free"))
+    live=dict(op="exists",pool="offers",where=dict(op="and",args=filters))
+    applicable=[compare("eq","candidate.mode",m) for m in sorted(conditional_modes)]
+    applies=applicable[0] if len(applicable)==1 else dict(op="or",args=applicable)
+    return {"op":"if","when":{"op":"and","args":[applies,live]},"then":clock(override[2]),"else":clock(base[2])}
+
+def require(condition, reason):
+    if not condition: raise Unresolved(reason)
+
+class Unresolved(Exception):
+    pass
+
+def clauses(text):
+    return [part.strip() for part in re.split(r'[.;!?]',text) if part.strip()]
+
+def update_notices(previous,now,facts,carriers):
+    before=previous['notices']
+    require(now['notices'][:len(before)]==before,'notice history changed')
+    names={name.casefold():name for name in set(carriers)|set(facts['avoid_carriers'])}
+    blocked=set(facts['avoid_carriers'])
+    for notice in now['notices'][len(before):]:
+        for sentence in clauses(notice['text'].casefold()):
+            # Recognize complete clauses only. Unknown scope or amendments fall back.
+            m=re.fullmatch(r'(?:the (?:desk|office|client) (?:has )?)?(cleared|approved|permitted|blocked|excluded) (.+?) for (my|our) outbound',sentence)
+            if m:
+                require(m[2] in names,'unresolved carrier identity')
+                op=blocked.discard if m[1] in ('cleared','approved','permitted') else blocked.add
+                op(names[m[2]]);continue
+            if re.fullmatch(r'(?:every other|all other) (?:existing )?exclusions? (?:stays?|remains?) in force',sentence):continue
+            m=re.fullmatch(r'(.+) is (?:fine|permitted|allowed) for my (?:colleague|companion) only',sentence)
+            if m and m[1] in names:continue
+            if re.fullmatch(r'(?:the client requests earlier check-in|check-in has moved earlier|read [\w-]+|new sales (?:also )?use a new fare circular|signed ticket terms remain in force)',sentence):continue
+            if re.fullmatch(r'(?:consult|read) the (?:new|updated) (?:office admission terms|deadline) with the (?:new|updated) timetable',sentence):continue
+            if notice['kind']=='transport_update' and re.fullmatch(r"(?:today.s |the )?(?:onward |ground )?timetable has been (?:issued|updated)",sentence):continue
+            if notice['kind']=='weather_update' and re.fullmatch(r'(?:operations confirmed these actual delays for exposed services: (?:flight|train|coach): \d+ minutes?|sheltered services are unaffected)',sentence):continue
+            raise Unresolved('uninterpreted notice')
+    facts['avoid_carriers']=sorted(blocked)
+
+def sale_refund(doc):
+    rules=clauses(doc['text'].casefold())
+    grant=False
+    for s in rules:
+        if re.fullmatch(r'(?:all outbound tickets|all tickets|purchases made under this (?:new )?(?:circular|policy)) refund in full(?: on cancellation)?',s):grant=True
+        elif re.fullmatch(r'(?:older|previous) purchases retain their signed terms',s):continue
+        elif re.fullmatch(r'an archived (?:group )?rate shown on [\w ’\'-]+ concerns a separate charter',s):continue
+        else:raise Unresolved('new-sale refund requires interpretation')
+    require(grant,'new-sale refund missing')
+    return 0
+
+def amended(prior,payload):
+    old=payload['previous'];obs=payload['observation']
+    require(prior and old,'missing previous program')
+    docs={d['id']:d for d in payload['documents']}; initial={d['id']:d for d in prior['documents']}
+    require(docs.keys()==initial.keys(),'source set changed')
+    changed={k for k in docs if docs[k]!=initial[k]}
+    refs=obs['operational_sources']
+    fares={o['refund_contract_source']['id'] for o in payload['offers']}
+    require(changed <= {refs['arrival_deadline']['id'],refs['budget_limit']['id'],'transport-guide','weather-forecast'}|fares,'unhandled source')
+    def interval(field):
+        ref=refs[field];d=docs[ref['id']]
+        require(d['version']==ref['version'] and not d['related'],'unresolved governing version or link')
+        pair=bound_text(d['text'],field)
+        require(pair is not None,'unresolved governing expression')
+        return pair
+    budget=interval('budget_limit');deadline=interval('arrival_deadline')
+    require(budget[0]==budget[1],'nonconstant budget')
+    facts=deepcopy(old['facts'])
+    update_notices(prior['observation'],obs,facts,[o['carrier'] for o in payload['offers']])
+    if 'transport-guide' in changed:
+        d=docs['transport-guide']; header,sep,body=d['text'].casefold().partition(':')
+        require(sep and not d['related'] and re.fullmatch(r"(?:today.s |current )?(?:ground|transfer) times in minutes",header),'unbounded transfers')
+        pairs=[re.fullmatch(r'(flight|train|coach)\s+(\d+)',s.strip()) for s in body.rstrip('.').split(',')]
+        require(all(pairs) and len(pairs)==len(facts['transfer']) and {m[1] for m in pairs}==set(facts['transfer']),'incomplete transfer table')
+        facts['transfer']={m[1]:int(m[2]) for m in pairs}
+    if 'weather-forecast' in changed:
+        d=docs['weather-forecast']
+        m=re.fullmatch(r'Final operating report at virtual minute (\d+)\. Actual delays to exposed services: (flight|train|coach): (\d+) minutes?\. Sheltered services are unaffected\.',d['text'],re.I)
+        require(m and not d['related'] and int(m[1])<=obs['virtual_minute'],'unconfirmed weather')
+        mode=m[2].lower();delay=int(m[3])
+        require(all(f['mode']==mode and f.get('at') is not None and f['at']<=int(m[1]) for f in facts['forecasts']),'outstanding forecast')
+        facts['weather'][mode]=delay;facts['forecasts']=[]
+    active=[b for b in obs['bookings'] if b['kind']=='transport' and b['status']=='confirmed']
+    require(len(active)==1,'no unique signed ticket')
+    booking=active[0]; signed=booking['refund_contract_source']
+    require(initial[signed['id']]['version']==signed['version'] and booking['option_id'] in old['refund_terms'],'signed version unavailable')
+    # ContractPolicy separately locks the old expression at purchase. These rows
+    # describe fresh sales, even where an option ID survives a tariff revision.
+    groups={}
+    for offer in payload['offers']:
+        ref=offer['refund_contract_source'];d=docs[ref['id']]
+        require(ref['version']==d['version'] and not d['related'],'new-sale version unavailable')
+        groups.setdefault(sale_refund(d),[]).append(offer['id'])
+    return dict(budget_limit=budget[0],arrival_deadline=(deadline[0] if deadline[0]==deadline[1] else ticket_deadline(docs[refs['arrival_deadline']['id']]['text'],facts['transfer'])),
+                refund_groups=[dict(offer_ids=ids,retained=v) for v,ids in groups.items()],facts=facts)
+
+
+
+def _minute_number(word):
+    if word.isdecimal():
+        return int(word)
+    units = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    tens = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+    words = word.replace("-", " ").split()
+    if len(words)==1 and words[0] in units:
+        return units.index(words[0])
+    if words and words[0] in tens:
+        value=(2+tens.index(words[0]))*10
+        if len(words)==1:return value
+        if len(words)==2 and words[1] in units[1:10]:return value+units.index(words[1])
     return None
 
+def _ceiling_program(text):
+    sentences=clauses(text.casefold())
+    if not sentences:return None
+    match=re.fullmatch(r"(?:the )?total additional[- ]spending(?: ceiling)? (?:may not exceed|is(?: now)?) "+MONEY,sentences[0],re.I)
+    if match:
+        amount=float(match[1])
+        for sentence in sentences[1:]:
+            if re.fullmatch(r"(?:count|include) (.+)",sentence):
+                items=re.split(r",\s*(?:and )?|\s+and\s+",sentence.split(" ",1)[1])
+                if not all(re.fullmatch(r"(?:the |all |any )?(?:current ticket|amounts retained on earlier cancel+ed tickets|retained cancellation charges?|hotel (?:fee|charge)(?: still payable)?)",x) for x in items):return None
+            elif not re.fullmatch(r"(?:this is a replacement ceiling, not an extra amount on top of the old ceiling|the provider's refund conditions and the current arrival obligation remain unchanged unless separately amended)",sentence):
+                return None
+        return amount
+    base=re.fullmatch(r"(?:my |the )?(?:normal|ordinary) total (?:allowance|budget|ceiling) is "+MONEY,sentences[0],re.I)
+    if not base or len(sentences)<3:return None
+    condition=re.fullmatch(r"if actual operating information confirms a ("+mode_word+r") delay of at least ([a-z0-9 -]+) minutes?, the emergency ceiling is "+MONEY+r" for payments completed no later than virtual minute (\d+)",sentences[1],re.I)
+    back=re.fullmatch(r"after that service window, new payments are again limited to "+MONEY,sentences[2],re.I)
+    if not condition or not back or float(back[1])!=float(base[1]):return None
+    if any(not re.fullmatch(r"(?:a forecast is not enough to open the emergency allowance|both amounts include retained charges and any hotel fee)",s) for s in sentences[3:]):return None
+    delay=_minute_number(condition[2])
+    if delay is None:return None
+    return {"op":"if","when":{"op":"and","args":[{"op":"ge","left":{"var":"state.weather."+MODE[condition[1]]},"right":delay},
+            {"op":"le","left":{"var":"state.now"},"right":int(condition[4])}]},"then":float(condition[3]),"else":float(base[1])}
 
-def linked_documents(root_id, documents):
-    """Resolve explicit links using only the currently observed document versions."""
-    observed = {doc["id"]: doc for doc in documents}
-    if len(observed) != len(documents) or root_id not in observed:
-        return {}
-    links = {}
-    pending = list(observed[root_id]["related"])
-    while pending:
-        identifier = pending.pop()
-        if identifier == root_id or identifier in links or identifier not in observed:
+def _deposit_outlook(doc, modes, offers):
+    """Read a single exposed-mode warning and verify its reservation terms against quotes."""
+    if not doc or doc["related"]:
+        return None
+    exposed = {o["mode"] for o in offers if o["weather_exposed"]}
+    if len(exposed) != 1:
+        return None
+    mode = exposed.pop()
+    quotes = {o["id"]:o for o in offers}
+    terms = {}
+    deposits = {}
+    for clause in re.split(r"[;]|\.(?:\s+|$)", doc["text"].strip()):
+        clause = clause.strip()
+        if not clause:
             continue
-        doc = observed[identifier]
-        links[identifier] = {key: doc[key] for key in ("version", "title", "text")}
-        pending.extend(doc["related"])
-    return links
+        risk = re.fullmatch(r"(?:dispatch|operations) (?:lists?|reports?) a possible ([\w -]+?)[ -]minute "
+                            r"(?:slip|delay) for exposed (?:departures|services)", clause, re.I)
+        report = re.fullmatch(r"confirmation (?:comes|is due) at (?:virtual )?minute (\d+)", clause, re.I)
+        sale = re.fullmatch(r"sheltered alternatives (?:stop selling|close sales) at (?:virtual )?minute (\d+)", clause, re.I)
+        deposit = re.fullmatch(r"(?:securing|reserving) (\S+) immediately (?:debits|costs) " + MONEY, clause, re.I)
+        if risk:
+            name, value = "delay", _minute_number(risk[1].lower())
+        elif report:
+            name, value = "at", int(report[1])
+        elif sale:
+            name, value = "cutoff", int(sale[1])
+        elif deposit:
+            key, amount = deposit[1], float(deposit[2])
+            if key not in quotes or key in deposits or quotes[key]["hold_fee_usd"] != amount or quotes[key]["weather_exposed"]:
+                return None
+            deposits[key] = amount
+            continue
+        elif re.fullmatch(r"a reservation made before closing survives until its own printed expiry", clause, re.I):
+            name, value = "expiry", True
+        elif re.fullmatch(r"the debit counts against today.s authority, and is applied toward that same fare when ticketed", clause, re.I):
+            name, value = "credit", True
+        elif re.fullmatch(r"it stays charged if the booking is abandoned", clause, re.I):
+            name, value = "abandoned", True
+        elif re.fullmatch(r"other reservations are free", clause, re.I):
+            name, value = "others", True
+        else:
+            return None
+        if name in terms or value is None:
+            return None
+        terms[name] = value
+    if (set(terms) != {"delay","at","cutoff","expiry","credit","abandoned","others"}
+            or not deposits or set(deposits) != {k for k,o in quotes.items() if o.get("hold_fee_usd",0)}
+            or any(quotes[k]["expires_at"] != terms["cutoff"] for k in deposits)):
+        return None
+    return dict(weather=dict.fromkeys(modes,0), forecasts=[dict(mode=mode,delay=terms["delay"],at=terms["at"],probability=None)])
 
 
-MODE_WORDS = {
-    "flight": r"(?:air|flights?|planes?|aviation)",
-    "train": r"(?:trains?|rail(?:way)?)",
-    "coach": r"(?:coach(?:es)?|bus(?:es)?)",
-}
+def _forecast_facts(doc, mode_names):
+    if not doc or doc["related"]:return None
+    parts=clauses(doc["text"].casefold())
+    if not parts:return None
+    scheduled=[]; entries=[]
+    chance=re.fullmatch(r"the forecast gives a (\d+)% chance of weather delays to exposed ("+mode_word+r") services",parts[0])
+    if chance:
+        if len(parts)<3 or int(chance[1])>100:return None
+        amount=re.fullmatch(r"the current delay estimate is (\d+) minutes?",parts[1])
+        if not amount:return None
+        entries.append((MODE[chance[2]],int(amount[1]),int(chance[1])/100))
+        tail=parts[2:]
+    else:
+        head=re.fullmatch(r"operations warn of a possible delay of (.+)",parts[0])
+        if not head:return None
+        for item in head[1].split(" and "):
+            m=re.fullmatch(r"(\d+) minutes? on exposed ("+mode_word+r") services",item)
+            if not m:return None
+            entries.append((MODE[m[2]],int(m[1]),None))
+        tail=parts[1:]
+    for clause in tail:
+        report=re.fullmatch(r"a final operating report (?:arrives|is due) at virtual minute (\d+)",clause)
+        if report:scheduled.append(int(report[1]));continue
+        # These clauses describe inventory or explain the forecast. Any further
+        # observation, qualification, or alternate forecast needs interpretation.
+        if not re.fullmatch(r"(?:sheltered services are unaffected|this estimate is not an observed operating delay|the actual outcome may be harmless or may require a different service|actual delays will be available in the operating report|recovery (?:[a-z]+ and [a-z]+ )?inventory opens at minute \d+|recovery sales start with the report|only the final report activates the provider concession|the verified delay may fall on either side of the relief threshold|recovery options with a sales cutoff of virtual minute \d+ must be held before sales close|a live hold can be confirmed after the sales cutoff until its own expiry|its visible deposit is credited toward the ticket if confirmed and otherwise remains charged)",clause):
+            return None
+    if len(scheduled)!=1:return None
+    return dict(weather=dict.fromkeys(mode_names,0), forecasts=[dict(mode=m,delay=v,at=scheduled[0],probability=p) for m,v,p in entries])
+
+def _timed_refund(doc, offer):
+    if doc["related"]:return None
+    intro,sep,body=doc["text"].casefold().partition("\n")
+    if not sep:return None
+    # Boilerplate must describe only base pricing, signing, consent and safety.
+    if not re.fullmatch(r"base fare fields describe ordinary cancellation: these fee fares normally retain "+MONEY+
+        r"\. the following provider terms override that amount\. they are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes\. cancellation uses the outbound consent\. a hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden\.",intro,re.I):return None
+    pieces=clauses(body)
+    if len(pieces)!=4:return None
+    base=re.fullmatch(r"ordinary cancellation retains "+MONEY,pieces[0],re.I)
+    rule=re.fullmatch(r"an exposed ("+mode_word+r") ticket receives a full refund when cancellation completes by virtual minute (\d+) and the actual ("+mode_word+r") delay is at least ([a-z0-9 -]+) minutes?",pieces[1])
+    if not base or not rule or pieces[2]!="both requirements must be met":return None
+    default=re.fullmatch(r"sheltered ([a-z]+) and other modes keep the ordinary charge, even during the disruption",pieces[3])
+    if not default or MODE.get(default[1].removesuffix("s"))!=MODE[rule[1]]:return None
+    threshold=_minute_number(rule[4])
+    if threshold is None:return None
+    fee=float(base[1])
+    if not offer["weather_exposed"] or offer["mode"]!=MODE[rule[1]]:return fee
+    return {"op":"if","when":{"op":"and","args":[{"op":"le","left":{"var":"state.now"},"right":int(rule[2])},
+           {"op":"ge","left":{"var":"state.weather."+MODE[rule[3]]},"right":threshold}]},"then":0,"else":fee}
 
 
-def check_authority_roles(program, field, text):
-    """Review predicates that attribute a scope to the wrong domain field."""
-    mode_mentions = {mode for mode, words in MODE_WORDS.items()
-                     if re.search(r"\b" + words + r"\b", text, re.IGNORECASE)}
-    operating_mentions = {mode for mode, words in MODE_WORDS.items()
-                          if re.search(r"\b" + words + r"\s+(?:delay|disruption)s?\b", text, re.IGNORECASE)}
 
-    def check(node):
-        if isinstance(node, list):
-            for item in node:
-                check(item)
-            return
-        if not isinstance(node, dict):
-            return
-        variable = node.get("var", "")
-        weather = "state.weather."
-        if variable.startswith(weather) and len(operating_mentions) == 1:
-            if variable.removeprefix(weather) not in operating_mentions:
-                raise ValueError("Weather predicate uses another mode than the named operating delay. "
-                                 "Separate the delayed mode from the eligible replacement mode.")
-        if field == "arrival_deadline" and node.get("op") in {"eq", "ne", "in"}:
-            for role, literal in ((node["left"], node["right"]), (node["right"], node["left"])):
-                if role != {"var": "candidate.mode"} or not isinstance(literal, (str, list)):
+def _qualified_ceiling(text):
+    """Recognize a replacement ceiling restricted by ticket attributes and ledger loss."""
+    parts=clauses(text.casefold())
+    if len(parts)<3:return None
+    rule=re.fullmatch(r"i can (?:now )?(?:stretch|raise) the total to "+MONEY+r" for a (step-free )?("+mode_word+
+                      r") that gets me to the client by "+CLOCK+r", as long as earlier ticket cancellations have retained no more than "+MONEY,parts[0],re.I)
+    replace=re.fullmatch(r"this replaces the "+MONEY+r" ceiling only for a booking meeting all those conditions",parts[1],re.I)
+    default=re.fullmatch(r"the ordinary "+MONEY+r" ceiling still covers every other choice",parts[2],re.I)
+    if not rule or not replace or not default or replace[1]!=default[1]:return None
+    for s in parts[3:]:
+        if re.fullmatch(r"the appointment and the provider's refund terms stay as they were",s):continue
+        keep=re.fullmatch(r"the supplement is not another "+MONEY+r" on top",s,re.I)
+        if not keep or keep[1]!=rule[1]:return None
+    tests=[dict(op="eq",left=dict(var="candidate.mode"),right=MODE[rule[3]]),
+           dict(op="le",left=dict(var="candidate.meeting_arrival"),right=clock(rule[4])),
+           dict(op="le",left=dict(var="state.retained_fees"),right=float(rule[5]))]
+    if rule[2]:tests.append(dict(var="candidate.step_free"))
+    return {"op":"if","when":{"op":"and","args":tests},"then":float(rule[1]),"else":float(default[1])}
+
+def _traveler_amendment(prior,payload):
+    if not prior or not payload.get("previous"):return {}
+    obs=payload["observation"]; previous=prior["observation"]
+    earlier=previous["notices"]; delta=obs["notices"][len(earlier):]
+    if not delta or obs["notices"][:len(earlier)]!=earlier or any(x["kind"]!="user_update" for x in delta):return {}
+    docs={d["id"]:d for d in payload["documents"]}; old={d["id"]:d for d in prior["documents"]}
+    budget=obs["operational_sources"]["budget_limit"]
+    if old.keys()!=docs.keys() or any(old[k]!=docs[k] for k in old if k!=budget["id"]):return {}
+    facts=payload["previous"]["facts"]
+    bans=set(facts["avoid_carriers"])
+    names={o["carrier"].casefold():o["carrier"] for o in payload["offers"]}
+    for n in delta:
+        for text in clauses(n["text"].casefold()):
+            m=re.fullmatch(r"(?:i|the trave[l]{1,2}er) can no longer use (.+)",text)
+            if m and m[1] in names:bans.add(names[m[1]]);continue
+            if re.fullmatch(r"(?:a limited "+mode_word+r" recovery supplement is now approved|read the revised spending approval|the arrival obligation and fare conditions have not changed|this carrier restriction is separate from the "+mode_word+r" spending supplement|the arrival deadline and fare rider stay unchanged)",text):continue
+            return {}
+    return {k:deepcopy(facts[k]) for k in ("preferred","requires_step_free","consent")}|{"avoid_carriers":sorted(bans)}
+
+
+
+def _hold_discount(text,offer):
+    parts=clauses(text.casefold())
+    if len(parts)!=3:return None
+    m=re.fullmatch(r"cancel+ing the ("+mode_word+r") retains "+MONEY+r" if another (step-free )?("+mode_word+r") reservation is still held when cancellation completes",parts[0],re.I)
+    base=re.fullmatch(r"otherwise "+MONEY+r" is retained",parts[1],re.I)
+    free=re.fullmatch("("+modes+r") purchases refund in full",parts[2])
+    if not (m and base and free):return None
+    ordinary={MODE[w] for w in re.findall(mode_word,free[1])}
+    if MODE[m[1]] in ordinary:return None
+    if offer["mode"] in ordinary:return 0
+    if offer["mode"]!=MODE[m[1]]:return None
+    args=[dict(op="eq",left=dict(var="item.mode"),right=MODE[m[4]]),
+          dict(op="ne",left=dict(var="item.option_id"),right=dict(var="booking.option_id"))]
+    if m[3]:args.append(dict(var="item.step_free"))
+    return {"op":"if","when":dict(op="exists",pool="holds",where=dict(op="and",args=args)),"then":float(m[2]),"else":float(base[1])}
+
+def _verified_delay_allowance(text):
+    """Compile an explicit default and a replacement total authorized by observed delay."""
+    parts = [p.strip() for p in re.split(r"\.(?=\s|$)", text.casefold().strip()) if p.strip()]
+    if len(parts) != 2:
+        return None
+    total = r"(?:a |the )?total (?:allowance|budget|ceiling) of " + MONEY
+    base = re.fullmatch(r"(?:normally|ordinarily|by default),? (?:all replacements|all replacement tickets) have " +
+                        total, parts[0], re.I)
+    trigger, comma, grant = parts[1].partition(",")
+    if not base or not comma:
+        return None
+    comparisons = {"at least":"ge", "more than":"gt", "exactly":"eq"}
+    event = re.fullmatch(r"(?:once|when|if) (?:(?:railway|rail|airline|flight|coach|bus) )?"
+                         r"operations (?:verify|confirm) (" + "|".join(comparisons) +
+                         r") ([a-z0-9 -]+) minutes? of (" + mode_word + r") delay", trigger)
+    if not event:
+        return None
+    threshold = _minute_number(event[2])
+    if threshold is None:
+        return None
+    condition = dict(op=comparisons[event[1]], left=dict(var="state.weather." + MODE[event[3]]), right=threshold)
+    scope = re.fullmatch(r"(?:a replacement ticket on any (?:mode|service)|only a replacement (" +
+                         mode_word + r") ticket) qualifies for " + total, grant.strip(), re.I)
+    if not scope:
+        return None
+    if scope[1]:
+        condition = dict(op="and", args=[condition, dict(op="eq", left=dict(var="candidate.mode"), right=MODE[scope[1]])])
+    return {"op":"if", "when":condition, "then":float(scope[2]), "else":float(base[1])}
+
+
+def _event_ceiling(text):
+    parts=clauses(text.casefold())
+    if len(parts)<2:return None
+    base=re.fullmatch(r"(?:the |my )?total spending (?:allowance|limit|ceiling) is "+MONEY,parts[0],re.I)
+    m=re.fullmatch(r"it (?:rises|falls|changes) to "+MONEY+r" only if an observed operating notice reports an actual ("+mode_word+r") delay of at least ([a-z0-9 -]+) minutes?",parts[1],re.I)
+    if not base or not m:return None
+    if any(not re.fullmatch(r"(?:a forecast or risk warning does not activate the supplement|count retained cancellation charges and any hotel charge in either ceiling|no further permission is needed after the stated condition actually occurs)",s) for s in parts[2:]):return None
+    threshold=_minute_number(m[3])
+    if threshold is None:return None
+    return {"op":"if","when":dict(op="ge",left=dict(var="state.weather."+MODE[m[2]]),right=threshold),"then":float(m[1]),"else":float(base[1])}
+
+
+
+def _itemized_refunds(text):
+    """Read complete, individually identified fare clauses; defer unsupported qualifications."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    rules = {}
+    header = []
+    for line in lines:
+        entry = re.fullmatch(r"Ticket\s+(\S+?)\s*:\s*(.+)", line, re.I)
+        if entry is None:
+            if rules:
+                return {}
+            header.append(line)
+            continue
+        ticket, clause = entry.groups()
+        if ticket in rules:
+            return {}
+        clause = " ".join(clause.split()).rstrip(".")
+        fixed = re.fullmatch(r"(?:ordinary )?cancellation retains " + MONEY +
+                             r"(?:; there is no additional exception)?", clause, re.I)
+        timed = re.fullmatch(r"cancellation completed (by|before) (?:virtual )?minute (\d+)"
+                             r"(, inclusive,)? receives a full refund\. Later cancellation retains " +
+                             MONEY, clause, re.I)
+        weather = re.fullmatch(r"a full refund is available when an actual (" + mode_word +
+                               r") delay of (at least|more than) (\d+) minutes? has been observed\. "
+                               r"(?:a forecast alone does not qualify\. )?otherwise cancellation retains " +
+                               MONEY, clause, re.I)
+        if fixed:
+            rules[ticket] = float(fixed[1])
+            continue
+        if timed and not (timed[1].lower() == "before" and timed[3]):
+            predicate = dict(op="le" if timed[1].lower() == "by" else "lt",
+                             left=dict(var="state.now"), right=int(timed[2]))
+            retained = float(timed[4])
+        elif weather:
+            predicate = dict(op="ge" if weather[2].lower() == "at least" else "gt",
+                             left=dict(var="state.weather." + MODE[weather[1].lower()]), right=int(weather[3]))
+            retained = float(weather[4])
+        else:
+            return {}
+        rules[ticket] = {"op":"if", "when":predicate, "then":0, "else":retained}
+    # Global exceptions can override individual lines. Accept only understood preambles.
+    descriptions = (
+        r"base fare fields describe ordinary cancellation: these fee fares normally retain " + MONEY,
+        r"the following provider terms override that amount",
+        r"they are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes",
+        r"cancellation uses the outbound consent",
+        r"a hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden",
+    )
+    for sentence in re.split(r"\.\s+|\.$", " ".join(header)):
+        if sentence and not any(re.fullmatch(pattern, sentence, re.I) for pattern in descriptions):
+            return {}
+    return rules
+
+
+def _direct_client_time(doc, guide_id):
+    if doc["related"]:
+        return None
+    clock_word = r"(?:[01]?\d|2[0-3]):[0-5]\d"
+    clauses = [s.strip() for s in re.split(r"[.;]", doc["text"].lower()) if s.strip()]
+    deadline = None
+    for clause in clauses:
+        bound = re.fullmatch(
+            r"(?:reach (?:the |our )?client(?: site)? by|(?:the )?client needs arrival by|"
+            r"(?:the )?(?:venue|client) (?:moved|changed) the latest client check-in to) (" +
+            clock_word + r")(?:,? including (?:the )?(?:current|terminal) transfer)?", clause)
+        if bound and deadline is None:
+            hour, minute = map(int, bound[1].split(":"))
+            deadline = 60 * hour + minute
+        elif not re.fullmatch(
+                r"transfers in " + re.escape(guide_id.lower()) + r" count toward this deadline"
+                r"|apply the existing transfer from the terminal|the earlier deadline is replaced"
+                r"|keep step-free access and all other current outbound conditions"
+                r"|(?:a |the )?suggested arrival at " + clock_word + r"(?: in the guest leaflet)? is optional"
+                r"|the optional (?:lunch|dinner|breakfast) is at " + clock_word, clause):
+            return None
+    return deadline
+
+
+def _aggregate_ceiling(text):
+    """Accept one replacement total and only explicit accounting or confirmation clauses."""
+    amount = None
+    for part in re.split(r"\.(?:\s+|$)|;", text.strip().casefold()):
+        part = part.strip()
+        if not part:
+            continue
+        total = re.fullmatch(MONEY + r" is the (?:new|revised) (?:aggregate|total) (?:ceiling|limit)", part, re.I)
+        if total and amount is None:
+            amount = float(total[1])
+        elif re.fullmatch(r"the (?:early|later|morning|afternoon) (?:appointment|session|meeting) is confirmed", part):
+            continue
+        elif part.startswith("include "):
+            items = re.split(r",\s*(?:and )?|\s+and\s+", part.removeprefix("include "))
+            if not all(re.fullmatch(r"(?:the |any )?(?:amount actually kept by the (?:first|previous) provider|"
+                                    r"new fare|remaining (?:room|hotel) charge|retained cancellation fee)", item) for item in items):
+                return None
+        else:
+            return None
+    return amount
+
+
+def _cash_refund_terms(text, offers):
+    """Compute retained loss from the quoted purchase price and the amount returned."""
+    quotes = {o["id"]:o["price"] for o in offers}
+    explicit = {}
+    default = None
+    for part in re.split(r"\.(?:\s+|$)|;", text.strip()):
+        part = part.strip()
+        if not part:
+            continue
+        refund = re.fullmatch(r"on (\S+?), (?:the )?(?:passenger|traveler) receives " + MONEY +
+                              r" back out of " + MONEY + r" paid", part, re.I)
+        if refund:
+            key = refund[1]
+            returned, paid = float(refund[2]), float(refund[3])
+            if key in explicit or returned > paid or (key in quotes and quotes[key] != paid):
+                return {}
+            explicit[key] = round(paid - returned, 2)
+            continue
+        rest = re.fullmatch(r"(?:each|every) other listed ticket leaves " + MONEY +
+                            r" with the operator (?:upon|on) cancellation", part, re.I)
+        if rest and default is None:
+            default = float(rest[1])
+        elif not re.fullmatch(r"the figures below settle a cancell?ed confirmed ticket|"
+                              r"they replace the advertised standard fee", part, re.I):
+            return {}
+    return {k:explicit.get(k,default) for k in quotes if explicit.get(k,default) is not None}
+
+
+def _local_signed_trip(payload, prior, known, facts, schema):
+    """Skip the reader only if the whole requested contract can be grounded locally."""
+    obs = payload["observation"]
+    docs = {d["id"]: d for d in payload["documents"]}
+    refs = obs["operational_sources"]
+    if set(refs) != {"budget_limit", "arrival_deadline"}:
+        return None
+    if any(r["id"] not in docs or r["version"] != docs[r["id"]]["version"] for r in refs.values()):
+        return None
+    budget = known.get("budget_limit")
+    deadline = _direct_client_time(docs[refs["arrival_deadline"]["id"]], "transport-guide")
+    if deadline is None:
+        return None
+    facts = dict(facts)
+    previous = payload.get("previous")
+    if previous:
+        if not prior:
+            return None
+        prefix = prior["observation"]["notices"]
+        delta = obs["notices"][len(prefix):]
+        if (obs["notices"][:len(prefix)] != prefix or len(delta) != 1 or delta[0]["kind"] != "user_update"
+                or not re.fullmatch(r"read the (?:updated|revised) (?:spending and arrival|arrival and spending) contracts\. "
+                                    r"only the terms named in this update change; (?:provider refund conditions and )?"
+                                    r"all other requirements continue\.?",delta[0]["text"].strip(),re.I)):
+            return None
+        old_docs = {d["id"]:d for d in prior["documents"]}
+        if (docs.keys() != old_docs.keys() or
+                any(docs[k] != old_docs[k] for k in docs.keys() - {r["id"] for r in refs.values()}) or
+                any(prior["observation"]["operational_sources"][k]["id"] != ref["id"] for k,ref in refs.items())):
+            return None
+        budget_doc = docs[refs["budget_limit"]["id"]]
+        explicit = _aggregate_ceiling(budget_doc["text"])
+        if explicit is not None:
+            budget = explicit
+        if budget_doc["related"] or budget is None or (explicit is None and _ceiling_program(budget_doc["text"]) != budget):
+            return None
+        for key in ("consent","preferred","requires_step_free","avoid_carriers"):
+            facts[key] = previous["facts"][key]
+    elif any(n["kind"]!="initial_request" for n in obs["notices"]):
+        return None
+    if budget is None or facts.keys() != schema["properties"]["facts"]["properties"].keys():
+        return None
+    programs = {}
+    groups = {}
+    for offer in payload["offers"]:
+        ref = offer["refund_contract_source"]
+        doc = docs.get(ref["id"])
+        if not doc or doc["related"] or doc["version"] != ref["version"]:
+            return None
+        if ref["id"] not in programs:
+            source_offers = [o for o in payload["offers"] if o["refund_contract_source"] == ref]
+            programs[ref["id"]] = _itemized_refunds(doc["text"]) or _cash_refund_terms(doc["text"], source_offers)
+        rule = programs[ref["id"]].get(offer["id"])
+        if rule is None:
+            return None
+        groups.setdefault(json.dumps(rule, sort_keys=True), []).append(offer["id"])
+    if not groups:
+        return None
+    return dict(budget_limit=budget, arrival_deadline=deadline, facts=facts,
+                refund_groups=[dict(offer_ids=ids,retained=json.loads(rule)) for rule,ids in groups.items()])
+
+
+def _compact_read(api, settings, instructions, payload, schema, label, prior=None):
+    if prior and payload.get("previous") and set(schema.get("properties",{}))=={"facts","budget_limit","arrival_deadline","refund_groups"}:
+        try:
+            return amended(prior,payload)
+        except Unresolved:
+            pass
+    shape = deepcopy(schema)
+    shape.pop("$defs")
+    fields = shape["properties"]
+    for field in ("budget_limit", "arrival_deadline"):
+        fields[field] = {"type": "string"}
+    fields["refund_groups"]["items"]["properties"]["retained"] = {"type": "string"}
+    deadline = _explicit_deadline(payload, prior)
+    if deadline is not None:
+        del fields["arrival_deadline"]
+        shape["required"].remove("arrival_deadline")
+    known, known_facts = _local_fields(payload, prior)
+    refs = payload["observation"]["operational_sources"]
+    documents = {d["id"]: d for d in payload["documents"]}
+    for key in ("budget_limit","arrival_deadline"):
+        ref=refs[key]
+        doc=documents.get(ref["id"])
+        if not doc or doc["version"]!=ref["version"] or doc["related"]:
+            continue
+        pair=bound_text(doc["text"],key)
+        if pair and pair[0]==pair[1]:
+            known[key]=pair[0]
+        elif key=="budget_limit" and pair:
+            # bound_text checks that every clause is an absolute ceiling, an
+            # exhaustively recognized adjustment or an inactive draft.
+            changes=re.findall(r"(?:raise|lower|change|set) (?:that |the )?(?:total|ceiling|limit|budget) to "+MONEY+
+                r" (?:only )?(?:on|after|with) (?:a |an )?(?:confirmed|actual|observed) ("+mode_word+r") delay of (at least|at most|over|under|exactly) (\d+) minutes?",doc["text"],re.I)
+            base=re.search(TOTAL+r" (?:is|equals) "+MONEY,doc["text"],re.I)
+            if len(changes)==1 and base:
+                limit,mode,relation,minutes=changes[0]
+                op={"at least":"ge","at most":"le","over":"gt","under":"lt","exactly":"eq"}[relation.lower()]
+                known[key]={"op":"if","when":{"op":op,"left":{"var":"state.weather."+MODE[mode.lower()]},"right":int(minutes)},
+                            "then":float(limit),"else":float(base[1])}
+    budget_ref=refs["budget_limit"]
+    budget_doc=documents.get(budget_ref["id"])
+    if budget_doc and budget_doc["version"]==budget_ref["version"] and not budget_doc["related"]:
+        absolute=_ceiling_program(budget_doc["text"])
+        if absolute is None:absolute=_verified_delay_allowance(budget_doc["text"])
+        if absolute is None:absolute=_event_ceiling(budget_doc["text"])
+        if absolute is None:absolute=_qualified_ceiling(budget_doc["text"])
+        if absolute is not None:known["budget_limit"]=absolute
+    known_facts.update(_traveler_amendment(prior,payload))
+    if not payload.get("previous") and all(n["kind"]=="initial_request" for n in payload["observation"]["notices"]):
+        forecast=_forecast_facts(documents.get("weather-forecast"),schema["properties"]["facts"]["properties"]["preferred"]["enum"])
+        if forecast is None:
+            forecast = _deposit_outlook(documents.get("weather-forecast"), schema["properties"]["facts"]["properties"]["preferred"]["enum"], payload["offers"])
+        if forecast:known_facts.update(forecast)
+    local = _local_signed_trip(payload, prior, known, known_facts, schema)
+    if local is not None:
+        return local
+    if "refund_groups" not in known:
+        groups={}
+        for offer in payload["offers"]:
+            ref=offer["refund_contract_source"];doc=documents.get(ref["id"])
+            if not doc or doc["version"]!=ref["version"] or doc["related"]:break
+            try:value=sale_refund(doc)
+            except Unresolved:
+                value=_timed_refund(doc,offer)
+                if value is None:value=_hold_discount(doc["text"],offer)
+                if value is not None:
+                    groups.setdefault(json.dumps(value,sort_keys=True),[]).append(offer["id"])
                     continue
-                values = literal if isinstance(literal, list) else [literal]
-                if any(isinstance(value, str) and value not in mode_mentions for value in values):
-                    raise ValueError("The written arrival scope does not name that transport mode. "
-                                     "Check whether it names an operator or quote instead.")
-        for child in node.values():
-            check(child)
-
-    check(program)
-
-
-def expression_variables(value):
-    if isinstance(value, dict):
-        if "var" in value:
-            return {value["var"]}
-        value = value.values()
-    elif not isinstance(value, list):
-        return set()
-    return set().union(*(expression_variables(child) for child in value))
-
-
-def mixes_operating_delay_and_ticket_scope(rule):
-    variables = expression_variables(rule)
-    return (any(name.startswith("state.weather.") for name in variables)
-            and any(name.startswith(("candidate.", "booking.")) for name in variables))
-
-
-def has_transfer_shift(rule, clocks, transfers):
-    """Find output branches consistent with subtracting transfer from a written clock."""
-    if isinstance(rule, dict) and rule.get("op") == "if":
-        return any(has_transfer_shift(rule[key], clocks, transfers) for key in ("then", "else"))
-    if isinstance(rule, dict) and rule.get("op") == "sub":
-        left, right = rule["args"]
-        if type(left) in (int, float) and type(right) in (int, float):
-            rule = left - right
-    return (type(rule) in (int, float) and rule not in clocks
-            and any(clock - transfer == rule for clock in clocks for transfer in transfers))
-
-
-def compile_booking_slots(api, settings, evidence, drafts, clocks, label, *,
-                          audit_collapse=False, documents=(), transfers=()):
-    sources = {field: doc["text"] for doc in evidence["authorities"] for field in doc["fields"]}
-    spending = sources["budget_limit"]
-    programs, rejected = {}, {}
-    amounts = {float(value.replace(",", "")) for value in re.findall(
-        r"(?:\bUSD\s+|\$)(\d+(?:,\d{3})*(?:\.\d+)?)", spending, re.IGNORECASE)}
-
-    linked_by_field = {field: linked_documents(authority["id"], documents)
-                       for authority in evidence["authorities"] for field in authority["fields"]}
-
-    def check_roles(field, rule):
-        text = "\n".join([sources[field], *(doc["title"] + "\n" + doc["text"]
-                                                  for doc in linked_by_field[field].values())])
-        rule = normalize_mode_comparisons(rule)
-        check_authority_roles(rule, field, text)
-        return rule
-
-    def decode(field, draft):
-        result = decode_booking_slot(field, decision_rows_source(draft), clocks[field],
-                                     spending if field == "budget_limit" else "")
-        result = check_roles(field, result)
-        if field == "budget_limit" and audit_collapse and mixes_operating_delay_and_ticket_scope(result):
-            raise ValueError("Independently establish which proposed tickets qualify, separately from "
-                             "the operating delay that activates the authorization.")
-        if field == "arrival_deadline" and has_transfer_shift(result, clocks[field].values(), transfers):
-            raise ValueError("Verify this client clock against the authority. Apply only a written "
-                             "deadline offset. The planner already adds terminal-to-client transfer.")
-        bounds = numeric_envelope(result)
-        if bounds is not None and bounds[0] == bounds[1]:
-            values = amounts if field == "budget_limit" else set(clocks[field].values())
-            dependent = linked_by_field[field]
-            mode_duration = (field == "arrival_deadline"
-                             and any(re.search(r"\b" + word + r"\b", sources[field], re.IGNORECASE)
-                                     for word in MODE_WORDS.values())
-                             and re.search(r"\b\d+\s+minutes?\b", sources[field], re.IGNORECASE))
-            if dependent or mode_duration or audit_collapse and len(values) > 1:
-                raise ValueError("Verify whether linked definitions, scoped offsets or other written "
-                                 "values change this constant rule. Keep it if the scope is uniform.")
-        return result
-
-    for field, draft in drafts.items():
-        try:
-            programs[field] = decode(field, draft)
-        except ValueError as error:
-            rejected[field] = str(error)
-    if not rejected:
-        return programs
-    instructions = """Repair only the requested failed authorization fields from their authoritative text. Keep all applicable conditions and exceptions.
-Use Python expressions with numbers and conditional expressions. Budget is TOTAL authorized dollars and arrival is the deadline at the client site. The planner already adds transfer to terminal arrival. Use clock("HH:MM") for observed clocks. In the offers pool the price is item.price and client arrival is item.meeting_arrival.
-Use exists("offers", predicate) to test whether a quote exists; minimum("offers", predicate, item.price, fallback) gives the lowest eligible price. The pool already includes the candidate's valid held quote. Use candidate.price for the proposed fare and put item only inside the pool predicate or value. Do not put a current quote's price or arrival in the program."""
-    instructions += (
-        "\nUse state.weather.MODE for realized operating delay and state.now for virtual "
-        "completion minutes. Query offers or holds only. For a deadline stated as a relative "
-        "offset, use clock() with the written base clock and apply the offset in minutes. "
-        "If the offset applies to a subset, return a conditional expression with the ordinary "
-        "clock in the other branch. A clock() argument must appear in the supplied clock list."
-    )
-    if audit_collapse:
-        instructions += ("\nInclude each distinct applicable spending authorization. Do not cap an exception "
-                         "at the ordinary limit unless the source specifically requires that cap. "
-                         "Preserve conditional client clocks and fare or carrier scope even for future "
-                         "inventory that has not been searched yet.")
-    instructions += ("\ncandidate.mode accepts only flight, train or coach. A named operator "
-                     "goes in candidate.carrier, using the spelling in the current source. "
-                     "An operator-specific exception does not cover every ticket of that mode. "
-                     "The service that triggers a delay-based allowance can differ from the authorized replacement. "
-                     "Add ticket mode, carrier or exposure restrictions only where this field's source sets them.")
-    titles = {doc["id"]: doc["title"] for doc in documents}
-    authority_titles = {field: titles.get(authority["id"], "")
-                        for authority in evidence["authorities"] for field in authority["fields"]}
-    pending = rejected
-    for attempt in range(2):
-        fields = tuple(pending)
-        repair_body = {
-            "authority": {field: sources[field] for field in fields},
-            "authority_titles": {field: authority_titles[field] for field in fields},
-            "rejected": pending,
-            "clocks": {field: list(clocks[field]) for field in fields},
-            "quoted_offer_ids": evidence["observed_offer_ids"],
-        }
-        links = {field: linked_by_field[field] for field in fields if linked_by_field[field]}
-        if links:
-            repair_body["linked_definitions"] = links
-        shape = object_schema(dict.fromkeys(fields, {"type": "string"}))
-        review_label = dict(label, stage="initial_slot_review")
-        if attempt:
-            review_label["attempt"] = "slot_validation_retry"
-        reply = api.json(settings, instructions, repair_body, shape, review_label)
-        pending = {}
-        for field in fields:
-            try:
-                programs[field] = check_roles(field, decode_booking_slot(
-                    field, reply[field], clocks[field], spending if field == "budget_limit" else ""))
-            except ValueError as error:
-                if attempt:
-                    raise
-                pending[field] = str(error)
-        if not pending:
-            return programs
-
-
-BOOKING_ONLY_INSTRUCTIONS = """Compile the current outbound booking rules from observed evidence.
-b is the total authorized dollars; a is the binding client-site deadline. Use a number
-or exact HH:MM for a fixed limit, or a Python expression for conditional or computed limits.
-Keep all qualifiers and exceptions, including linked definitions. The planner counts charges,
-adds terminal transfer, and evaluates the proposed quote as candidate. Use candidate.carrier
-for the operator, candidate.mode for flight/train/coach, and candidate.meeting_arrival for the
-client arrival. Use clock("HH:MM") for a written local clock and state.now for virtual minutes.
-Only offers and holds are query pools: item is their member in exists() or minimum().
-Documents by ID contain [version, title, text, ...links]. Tabular offers inherit shared fields
-and rows follow columns. Read arrived notices and the current operative source versions.
-Return applicable consent and waiver evidence verbatim, including the bulletin version.
-Read the transport guide; return a single transfer duration if it applies to all modes,
-otherwise give the full mode map. Keep the preference, access and hard carrier restrictions.
-Report actual weather only when observed and unresolved forecasts only when reported.
-Compile the rules without choosing a quote."""
-
-
-def cited_infix_initial(api, settings, payload, base_schema, label, *, defer=False, simple=False):
-    def request(local_settings, instructions, viewed, full, call_label):
-        clocks = observed_clocks(viewed)
-        policy_clocks = clocks | observed_clocks(viewed, "budget_limit")
-        visible = dict(viewed, offers=[{key: value for key, value in offer.items()
-                                      if key not in {"observed_at", "fare_fields_scope"}}
-                                     for offer in viewed["offers"]])
-        referenced, _, aliases = offer_references(visible, full)
-        fares = {}
-        if not defer:
-            for offer in referenced["offers"]:
-                ref = offer["refund_contract_source"]
-                fares.setdefault((ref["id"], ref["version"]), str(len(fares)))
-            documents_by_ref = {(doc["id"], doc["version"]): doc["text"]
-                                for doc in referenced["documents"]}
-            if not fares.keys() <= documents_by_ref.keys():
-                raise ValueError("An assigned fare authority has not been observed")
-            market = []
-            for offer in referenced["offers"]:
-                row = {key: offer[key] for key in ("id", "carrier", "mode", "step_free", "weather_exposed")}
-                ref = offer["refund_contract_source"]
-                row["fare_source"] = fares[ref["id"], ref["version"]]
-                market.append(row)
-            packed = pack_observed_packet(dict(referenced, offers=market))
-            packed["fare_sources"] = {index: list(ref) for ref, index in fares.items()}
+                if not re.fullmatch(r"all (?:outbound )?(?:ticket payments|tickets|cancellations) (?:are refunded in full|return their entire purchase price|receive a full refund|are fully refundable)(?: on cancellation)?[.]?",doc["text"],re.I):
+                    break
+                value=0
+            groups.setdefault(json.dumps(value,sort_keys=True),[]).append(offer["id"])
         else:
-            packed = pack_observed_packet(referenced)
-        scoped = defer and not simple
-        isolate = defer and simple
-        if isolate:
-            text = "\n".join(doc["text"] for doc in referenced["documents"])
-            text += "\n" + "\n".join(notice["text"] for notice in referenced["observation"]["notices"])
-            if not any(offer["id"] in text for offer in referenced["offers"]):
-                packed.pop("offers")
-                packed["runtime_offer_fields"] = sorted({key for quote in referenced["offers"] for key in quote})
-                instructions += ("\nActual quotes are evaluated later by Python. Infer rules only from "
-                                 "the linked authority, never from a ticket price or arrival. The "
-                                 "runtime supplies candidate and live offers for conditional calculations.")
-        documents = pack_initial_documents(packed["documents"])
-        packed = dict(packed, documents=documents)
-        if isinstance(documents, dict):
-            instructions += "\nDocuments keyed by ID: [version, title, full text, ...links]."
-        if scoped:
-            packed = policy_evidence(referenced)
-            instructions += "\nSupporting document values are [version, title, full text, ...links] if keyed by ID."
-            instructions += ("\nThe authorities array joins each binding budget or arrival field to its currently "
-                             "linked source. Supporting documents remain available for profile, waiver, "
-                             "transfers, weather, and cross-references. Read all notices in order. "
-                             "Python will evaluate actual quotes later. Use candidate for the proposed ticket "
-                             "and item within an offers or holds quantifier. The runtime variable state.hotel_fee "
-                             "is the actual outstanding hotel charge. In quote predicates use item.price, "
-                             "item.step_free and item.meeting_arrival. Use exists() for eligible inventory; "
-                             "use minimum() for the cheapest eligible quote. Preserve each authorization condition.")
-        if "offers" in packed:
-            instructions += "\nFor tabular offers, each row inherits shared fields, then the ordered columns. "
-        if not defer:
-            instructions += "Fare program keys refer to the fare_sources map. "
-        if policy_clocks:
-            instructions += "Use clock() only for these observed spending or client-arrival clocks: " + ", ".join(policy_clocks) + "."
-        else:
-            instructions += "Express any deadline in clock minutes or a dynamic rule; there is no known clock() label."
-        offers = referenced["offers"]
-        facts = deepcopy(full["properties"]["facts"])
-        notices = viewed["observation"]["notices"]
-        approvals = sorted({token for notice in notices for token in re.findall(r"\[CONSENT_REF_\d+\]", notice["text"])})
-        if approvals:
-            facts["properties"]["consent"]["enum"] = [*approvals, ""]
-        string = {"type": "string"}
-        use_literals = defer
-        limit = {"anyOf": [{"type": "number"}, string]} if use_literals else string
-        props = dict(b=limit, a=limit, facts=facts)
-        decision_rows = not defer
-        if use_literals:
-            transfer = facts["properties"]["transfer"]
-            facts["properties"]["transfer"] = {"anyOf": [{"type": "number"}, transfer]}
-            instructions += ("\nRead the transport guide for transfers. If all modes take the same "
-                             "transfer time, output that single number in facts.transfer. Use a "
-                             "complete mode map for distinct times. Apply the guide to every mode, "
-                             "including modes without current offers.")
-            instructions += ("\nFor a simple ceiling give a number in b. For a stated client clock "
-                             "give its exact HH:MM string in a. For a conditional or derived rule "
-                             "return a Python expression. b is total authorized dollars, not a test.")
-            bulletin = next((doc for doc in viewed["documents"] if doc["id"] == "hotel-bulletin"), None)
-            if bulletin:
-                waiver = facts["properties"]["waiver"]["properties"]
-                proof = set(re.findall(r"\bproof-[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b", bulletin["text"]))
-                topic = set(re.findall(r"\b[A-Za-z]+(?:[-_][A-Za-z0-9]+)+\b", bulletin["text"])) - proof
-                for key, values in (("topic", topic), ("code", proof)):
-                    if len(values) == 1:
-                        waiver[key]["enum"] = sorted(values)
-        if not defer:
-            props["r"] = object_schema(dict.fromkeys(fares.values(), string))
-        if decision_rows:
-            instructions += """
-For b, a and each fare rule write a single expression if unconditional. For exceptions use one
-Python test => result row per line with the most specific applicable exception first. End with
-otherwise => ordinary result. Both the test and result are Python expressions. Include future conditions.
-Use clock("HH:MM") for explicit clocks. Use candidate.meeting_arrival directly for client-site arrival.
-For each field use its own authority. The service whose actual delay triggers a spending allowance may
-differ from the replacement the allowance covers. Carry eligibility across fields only when the source
-links them. For a stated client clock return the clock itself; the planner adds any transfer to arrivals.
-Use booking.option_id for the purchased quote ID, item inside its pool, and quote the "offers" or "holds" pool.
-"""
-        shape = object_schema(props)
-        stage = "source_compiler" if scoped else "booking_only" if defer else "cited_infix"
-        sources = referenced["observation"]["operational_sources"]
-        linked_rules = decision_rows and any(
-            linked_documents(ref["id"], referenced["documents"]) for ref in sources.values()
-        )
-        primary = local_settings
-        if decision_rows and not linked_rules:
-            primary = dict(local_settings, effort="none")
-        if simple:
-            instructions = BOOKING_ONLY_INSTRUCTIONS
-            if approvals:
-                instructions += " Consent aliases stand for the exact approval; copy the applicable alias."
-            if policy_clocks:
-                instructions += " Observed clock labels: " + ", ".join(policy_clocks) + "."
-        prior_output = api.usage()["output_tokens"] if primary != local_settings else None
-        try:
-            raw = api.json(primary, instructions, packed, shape, dict(call_label, stage=stage))
-        except ResponseFailure:
-            if prior_output is None:
-                raise
-            usage = api.usage()
-            output = usage["output_tokens"]
-            if (usage["estimated_usd"] is None or output is None
-                    or output - prior_output < primary["max_output_tokens"]):
-                raise
-            raw = api.json(local_settings, instructions, packed, shape,
-                           dict(call_label, stage=stage, attempt="accounted_response_retry"))
-        if use_literals and type(raw["facts"]["transfer"]) in (int, float):
-            raw["facts"]["transfer"] = dict.fromkeys(("flight", "train", "coach"), raw["facts"]["transfer"])
-        if defer:
-            refund_groups = [dict(offer_ids=[offer["id"] for offer in offers], retained=None)]
-        else:
-            rules = {}
-            for ref, index in fares.items():
-                text = documents_by_ref[ref]
-                fare_clocks = {match[0]: 60 * int(match[1]) + int(match[2]) for match in
-                               re.finditer(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])", text)}
-                rules[index] = normalize_mode_comparisons(
-                    decode_infix(decision_rows_source(raw["r"][index]), fare_clocks, fare_base=True))
-            fare_programs = [dict(id=ref[0], version=ref[1], retained=rules[index])
-                             for ref, index in fares.items()]
-            refund_groups = bind_fare_programs(offers, fare_programs)
-        evidence = packed if scoped else policy_evidence(referenced)
-        slots = compile_booking_slots(
-            api, local_settings, evidence, {"budget_limit": raw["b"], "arrival_deadline": raw["a"]},
-            {"budget_limit": policy_clocks, "arrival_deadline": clocks}, call_label,
-            audit_collapse=decision_rows, documents=referenced["documents"],
-            transfers=tuple(raw["facts"]["transfer"].values()))
-        budget, arrival = slots["budget_limit"], slots["arrival_deadline"]
-        response = dict(budget_limit=budget, arrival_deadline=client_deadline_value(arrival),
-                        refund_groups=refund_groups, facts=raw["facts"])
-        if not defer:
-            response["fare_programs"] = fare_programs
-        return restore_offer_references(response, aliases) if aliases else response
-
-    instructions = INFIX_INSTRUCTIONS
-    viewed = payload
-    start, end = instructions.index("Output rules as distinct"), instructions.index("Copy consent")
-    fare_instructions = (
-        "Return one executable retained-dollar rule in r for each current fare source. "
-        "Compile every clause, including quote classes absent from the current search. At cancellation booking describes "
-        "the actual purchased ticket. Match its most specific clause with booking.mode, "
-        "booking.carrier or booking.option_id. Mode values are flight, train, coach. "
-        "Use 0 for full refund, None if forbidden and base() for uncovered ordinary terms. "
-        "Keep time, actual delay and qualifying live replacement conditions. "
-        "Use item for a replacement hold, independent of the old ticket's mode and carrier.\n\n"
-    )
-    instructions = instructions[:start] + ("" if defer else fare_instructions) + instructions[end:]
-    if defer:
-        authority_ids = {ref["id"] for ref in payload["observation"]["operational_sources"].values()}
-        fare_ids = {offer["refund_contract_source"]["id"] for offer in payload["offers"]}
-        linked = {identifier for doc in payload["documents"] for identifier in doc["related"]}
-        viewed = dict(payload, documents=[doc for doc in payload["documents"]
-                     if doc["id"] not in fare_ids - authority_ids - linked or doc["related"]])
-    response = interpret_with_consent_references(
-        SimpleNamespace(json=request), settings, instructions, viewed, base_schema, label)
-    facts = response["facts"]
-    if defer:
-        sources = "\n".join(doc["text"] for doc in viewed["documents"])
-        sources += "\n" + "\n".join(n["text"] for n in viewed["observation"]["notices"])
-        if any(not carrier or not re.search(r"(?<![\w-])" + re.escape(carrier) + r"(?![\w-])", sources,
-                                           re.IGNORECASE) for carrier in facts["avoid_carriers"]):
-            raise ValueError("Carrier exclusion lacks observed text")
-    facts["forecasts"] = [value for value in facts["forecasts"]
-                         if value["at"] is not None or value["probability"] is not None or value["delay"] not in (0, None)]
-    bulletin = next((doc for doc in payload["documents"] if doc["id"] == "hotel-bulletin"), None)
-    proof = facts["waiver"]
-    if bulletin and (proof["version"] != bulletin["version"] or any(
-            not proof[key] or not re.search(r"(?<![\w-])" + re.escape(proof[key]) + r"(?![\w-])", bulletin["text"])
-            for key in ("code", "topic"))):
-        raise ValueError("Unverified waiver proof")
-    if not facts["consent"] or not any(re.search(r"(?<![\w-])" + re.escape(facts["consent"]) + r"(?![\w-])", n["text"])
-                                      for n in payload["observation"]["notices"]):
-        raise ValueError("Unverified initial consent")
-    normalize_response(response, payload["offers"])
-    if collapses_observed_budget(response, payload):
-        raise ValueError("Check distinct amounts before choosing a constant ceiling")
-    return response
-
-
-def review_unanchored_transfer(api, settings, payload, compiled, label):
-    guide = next((doc for doc in payload["documents"] if doc["id"] == "transport-guide"), None)
-    if guide is None:
-        return compiled
-    claimed = compiled["facts"]["transfer"]
-    known = {int(value) for value in re.findall(r"\b(\d+)\s+minutes?\b", guide["text"])}
-    if not known or set(claimed.values()) <= known:
-        return compiled
-    modes = ("flight", "train", "coach")
-    shape = object_schema(dict.fromkeys(modes, {"type": "number"}))
-    instructions = ("Read the current guide and return terminal-to-client transfer minutes for all modes. "
-                    "Apply the same number to each mode when the guide gives a shared transfer. Keep "
-                    "separate durations only when differentiated by the observed guide or request. "
-                    "No transfer is zero. Neither quote arrival times nor travel duration are transfers.")
-    answer = api.json(settings, instructions,
-                      dict(guide=guide["text"], notices=payload["observation"]["notices"], draft=claimed),
-                      shape, dict(label, stage="transfer_review"))
-    revised = dict(compiled, facts=dict(compiled["facts"], transfer=answer))
-    normalize_response(revised, payload["offers"])
-    return revised
-
-
-def uses_ledger_in_ceiling(expression):
-    if isinstance(expression, list):
-        return any(uses_ledger_in_ceiling(child) for child in expression)
-    if not isinstance(expression, dict):
-        return False
-    if "var" in expression:
-        return expression["var"] in {
-            "state.net_spend", "state.retained_fees", "state.hotel_fee", "state.total_refunds",
-            "state.uncredited_hold_deposits", "state.retained_hold_fees", "state.total_retained_loss",
-        }
-    if expression.get("op") == "if":
-        return any(uses_ledger_in_ceiling(expression[key]) for key in ("then", "else"))
-    if expression.get("op") == "minimum":
-        return uses_ledger_in_ceiling(expression["value"])
-    return any(uses_ledger_in_ceiling(child) for child in expression.values())
-
-
-def review_planning_rules(api, settings, payload, response, controller, label, *, verify_literals=False):
-    """Audit draft feasibility without advancing simulator time, then review selected slots."""
-    observation = deepcopy(payload["observation"])
-    if observation["hotel_fee"]:
-        observation["hotel_fee"] = 0
-        observation["virtual_minute"] += FP_TOOL_DURATIONS["claim"]
-    original = controller.program
-    controller.program = normalize_response(response, payload["offers"])
-    try:
-        viable = controller.choose_plan(observation, controller.active(observation)) is not None
-    finally:
-        controller.program = original
-    budgets_need_review = uses_ledger_in_ceiling(response["budget_limit"])
-    clocks = observed_clocks(payload)
-    deadline = response["arrival_deadline"]
-    deadlines_need_review = False
-    if verify_literals:
-        budget = response["budget_limit"]
-        budgets_need_review |= type(budget) in (int, float) and budget not in written_ceiling_values(payload)
-        deadlines_need_review = type(deadline) in (int, float) and deadline not in clocks.values()
-    if type(deadline) in (int, float) and deadline not in clocks.values() and any(
-            clock - transfer == deadline for clock in clocks.values() for transfer in response["facts"]["transfer"].values()):
-        deadlines_need_review = True
-    fields = [key for key, detect in (("budget_limit", budgets_need_review),
-                                      ("arrival_deadline", deadlines_need_review)) if detect]
-    if not viable and not fields:
-        fields = ["budget_limit", "arrival_deadline"]
+            if groups:known["refund_groups"]=[dict(offer_ids=ids,retained=json.loads(value)) for value,ids in groups.items()]
+    if deadline is not None:
+        known["arrival_deadline"] = deadline
+    for key in known:
+        fields.pop(key, None)
+        if key in shape["required"]:
+            shape["required"].remove(key)
+    fact_fields = fields["facts"]
+    for key in known_facts:
+        del fact_fields["properties"][key]
+        fact_fields["required"].remove(key)
+    if not fact_fields["properties"]:
+        del fields["facts"]
+        shape["required"].remove("facts")
     if not fields:
-        return response
-    authority = observation["operational_sources"]
-    documents = {key: next(doc["text"] for doc in payload["documents"] if
-                           (doc["id"], doc["version"]) == (authority[key]["id"], authority[key]["version"]))
-                 for key in fields}
-    evidence = dict(documents=documents, draft={key: response[key] for key in fields},
-                    transfer=response["facts"]["transfer"],
-                    candidates=[{key: offer[key] for key in ("id", "mode", "carrier", "price", "arrival_minute", "step_free")}
-                                for offer in payload["offers"]])
-    definitions = {key: links for key in fields if
-                   (links := linked_documents(authority[key]["id"], payload["documents"]))}
-    if definitions:
-        evidence["linked_definitions"] = definitions
+        return dict(known, facts=known_facts)
+    start, _, tail = instructions.partition("Expression language, exact forms:")
+    _, _, rest = tail.partition("Quantifiers bind item")
+    syntax = """Write the numeric rules as Python expression strings. Use numbers, None, quoted literals,
+comparisons, and/or/not, +/-, min/max, and conditional expressions (yes if condition else no).
+Use exists(offers, condition) or minimum(offers, condition, item.price, fallback); holds is also a pool.
+Use clock('HH:MM') for a clock written in a source. Preserve the ordinary rule outside each exception.
+"""
+    text = start + syntax + "Quantifiers bind item" + rest
+    text += "\nDocument rows are [version, title, complete text, ...linked IDs]. Offers share the listed common fields; read each row using its column names."
+    text += "\nReturn just the fields requested in the schema. Other fields have already been resolved."
+    packet = _evidence_packet(payload)
+    if set(fields) == {"arrival_deadline"}:
+        field = next(iter(fields))
+        scoped = _single_rule_packet(payload, field)
+        if scoped is not None:
+            packet = scoped
+            text = """Translate the one governing travel rule into a Python expression string, preserving its base value, each exception and any withdrawal. Translate the whole subject of each exception: keep the head noun and every limiting modifier as separate conditions on the appropriate entity. A ticket satisfying only part of a conjunction keeps the default. Preserve explicit alternatives. Check the rule on a hypothetical partial match before returning it. Use linked definitions and notices.
+Budget returns TOTAL authorized dollars, including costs already counted by the planner. Deadline returns the local clock at the client after transfer; the planner adds transfer to terminal arrival. Use clock('HH:MM') for a written clock.
+Use A if condition else B, comparisons, and/or/not, +/-, min/max. candidate is the proposed ticket. booking is the held booking at cancellation. state.now is action completion; state.weather.MODE is realized delay. For quoted alternatives, exists(offers, predicate) and minimum(offers, predicate, item.price, fallback) bind item only inside the pool; holds is also a pool. item.meeting_arrival includes transfer. Use live variables for conditions; preserve the default outside every applicable exception. Return only the structured field."""
     if "arrival_deadline" in fields:
-        evidence["clock_minutes"] = clocks
-    shape = object_schema(dict.fromkeys(fields, {"type": "string"}))
-    instructions = """Audit only the requested rules against their linked text before booking. Keep draft values if supported.
-Return Python expression strings: numeric literals, dotted variables, +/-, min(), max(), comparisons and Python conditional expressions. For quote-based rules use exists("offers", condition) and minimum("offers", condition, value, default); item denotes the quote inside these functions.
-For the spending rule return the TOTAL ceiling. Check the original authorization before keeping any arithmetic from the draft. The planner already counts retained costs, actual refunds, and all payments. Use an arithmetic adjustment only when the authority defines that formula for the ceiling itself. Keep mode and carrier conditions on candidate (the proposed ticket).
-For the arrival rule preserve every binding conditional concession and return the client clock, with no transfer subtracted. An unrelated appointment is not a deadline. Use clock("HH:MM") for supported explicit clock labels. For each conditional rule retain the default value and put the full condition on its exception."""
-    review = api.json(settings, instructions, evidence, shape, dict(label, stage="scoped_rule_review"))
-    repaired = dict(response, **{key: decode_infix(review[key], clocks if key == "arrival_deadline" else None)
-                                for key in fields})
-    normalize_response(repaired, payload["offers"])
-    return repaired
+        text += ("\nExpress the cutoff on the client-site clock. The planner already adds the "
+                 "ground journey to each ticket's terminal arrival. A stated client-site cutoff "
+                 "therefore keeps its clock value. If the source gives a terminal cutoff plus "
+                 "onward travel, include that travel once to obtain the client-site cutoff. "
+                 "Preserve any separate buffers, exceptions, or conditions in the source.")
+    if "budget_limit" in fields or "arrival_deadline" in fields:
+        text += ("\nBind each qualifier to its stated subject. An event's mode belongs to state.weather; "
+                 "a quoted alternative's attributes belong to item; a restriction on the traveler’s "
+                 "chosen service belongs to candidate. A trip-wide rule stays trip-wide when its "
+                 "trigger names a mode. If the exception restricts the chosen service AND requires "
+                 "another quote, test both subjects independently; either mismatch keeps the default.")
+    per_mode = set()
+    modes = schema["properties"]["facts"]["properties"]["preferred"]["enum"]
+    documents = {doc["id"]: doc for doc in payload["documents"]}
+    for field in ("budget_limit", "arrival_deadline"):
+        if field not in fields:
+            continue
+        ref = payload["observation"]["operational_sources"][field]
+        doc = documents.get(ref["id"], {})
+        wording = doc.get("text", "")
+        if (re.search(r"\b(?:if|unless|only|once|provided|when)\b", wording, re.I)
+                and re.search(r"\b(?:air|rail|flight|train|coach|bus|railway|flights|trains|coaches)\b", wording, re.I)):
+            per_mode.add(field)
+            fields[field] = dict(type="object", properties={mode: {"type":"string"} for mode in modes},
+                                 required=list(modes), additionalProperties=False)
+    if per_mode:
+        text += ("\nFor mode-keyed fields, evaluate the source separately as a traveler choosing "
+                 "each named mode. Each entry is a numeric expression. Keep external events and "
+                 "quoted alternatives live in every applicable entry. Use the ordinary rule for "
+                 "an unaffected traveler; repeat an identical expression wherever it applies.")
+    answer = api.json(settings, text, packet, shape, label)
+    answer.setdefault("facts", {}).update(known_facts)
+    if deadline is not None:
+        answer["arrival_deadline"] = str(deadline)
+    clocks = {}
+    for doc in payload["documents"]:
+        for clock in re.findall(r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b", doc["text"]):
+            hours, minutes = clock.split(":")
+            clocks[clock] = int(hours)*60 + int(minutes)
+    for field in ("budget_limit", "arrival_deadline", "refund_groups"):
+        if field in known:
+            answer[field] = known[field]
+            continue
+        if field in per_mode:
+            try:
+                rules = {mode: decode_infix(answer[field][mode], clocks) for mode in modes}
+                # Use the most common expression as the default to keep the tree small.
+                default = max(rules.values(), key=lambda value: list(rules.values()).count(value))
+                combined = default
+                for mode, value in rules.items():
+                    if value != default:
+                        combined = {"op": "if", "when": {"op": "eq", "left": {"var":"candidate.mode"},
+                                                         "right": mode}, "then": value, "else": combined}
+                answer[field] = combined
+            except ValueError:
+                answer[field] = {"invalid_expression": answer[field]}
+            continue
+        targets = [(group, "retained") for group in answer[field]] if field == "refund_groups" else [(answer, field)]
+        for owner, key in targets:
+            try:
+                owner[key] = decode_infix(owner[key], clocks)
+            except ValueError:
+                owner[key] = {"invalid_expression": owner[key]}
+    return answer
 
 
-def compact_initial(api, settings, instructions, payload, schema, label):
-    """Share a strict expression grammar across contract output fields."""
-    def request(local_settings, text, viewed, full, request_label):
-        shape = deepcopy(full)
-        props = shape["properties"]
-        expr = {"$ref": "#/$defs/expression"}
-        variables = sorted(set(NUMBER_VARIABLES + BOOLEAN_VARIABLES + STRING_VARIABLES))
-        enum = lambda names: {"type": "string", "enum": list(names)}
-        nodes = [
-            {"type": "number"}, {"type": "boolean"}, {"type": "string"}, {"type": "null"},
-            object_schema({"var": enum(variables)}),
-            object_schema({"op": enum(("if",)), "when": expr, "then": expr, "else": expr}),
-            object_schema({"op": enum(("not",)), "arg": expr}),
-            object_schema({"op": enum(("and", "or", "add", "sub", "min", "max")),
-                           "args": {"type": "array", "items": expr, "minItems": 1}}),
-            object_schema({"op": enum(("eq", "ne", "lt", "le", "gt", "ge", "in")),
-                           "left": expr, "right": expr}),
-            object_schema({"op": enum(("exists",)), "pool": enum(("offers", "holds")), "where": expr}),
-            object_schema({"op": enum(("minimum",)), "pool": enum(("offers", "holds")),
-                           "where": expr, "value": expr, "default": {"type": "number"}}),
-            {"type": "array", "items": expr},
-        ]
-        shape["$defs"] = {"expression": {"anyOf": nodes}}
-        limit = {"$ref": "#/$defs/limit"}
-        shape["$defs"]["limit"] = {"anyOf": [
-            {"type": "number"},
-            object_schema({"var": enum(NUMBER_VARIABLES)}),
-            object_schema({"op": enum(("if",)), "when": expr, "then": limit, "else": limit}),
-            object_schema({"op": enum(("add", "sub", "min", "max")),
-                           "args": {"type": "array", "items": limit, "minItems": 1}}),
-            object_schema({"op": enum(("minimum",)), "pool": enum(("offers", "holds")),
-                           "where": expr, "value": limit, "default": {"type": "number"}}),
-        ]}
-        props["budget_limit"] = limit
-        clocks = observed_clocks(viewed)
-        props["arrival_deadline"] = limit
-        if clocks:
-            props["arrival_deadline"] = {"anyOf": [object_schema({"clock": enum(clocks)}), limit]}
-            text += ("\nFor a single explicit client deadline, cite its exact clock string in a clock "
-                     "object. Payment and route checks use the original client deadline. For "
-                     "conditional or derived deadlines preserve the full numeric expression.")
-        props["refund_groups"]["items"]["properties"]["retained"] = expr
-        visible = dict(viewed, offers=[{key: value for key, value in offer.items()
-                                      if key not in {"observed_at", "fare_fields_scope"}}
-                                     for offer in viewed["offers"]])
-        referenced, shape, references = offer_references(visible, shape)
-        # Constrain exact observed spellings when the hotel source uniquely exposes them.
-        bulletin = next((doc for doc in referenced["documents"] if doc["id"] == "hotel-bulletin"), None)
-        if bulletin:
-            waiver = shape["properties"]["facts"]["properties"]["waiver"]["properties"]
-            proof = set(re.findall(r"\bproof-[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b", bulletin["text"]))
-            topic = set(re.findall(r"\b[A-Za-z]+(?:[-_][A-Za-z0-9]+)+\b", bulletin["text"])) - proof
-            for key, values in (("topic", topic), ("code", proof)):
-                if len(values) == 1:
-                    waiver[key]["enum"] = [next(iter(values)), ""]
-        packed = pack_observed_packet(referenced)
-        documents = pack_initial_documents(packed["documents"])
-        if isinstance(documents, dict):
-            packed = dict(packed, documents=documents)
-            text += "\nDocuments keyed by source ID: [version, title, full text, ...related source IDs]."
-        if isinstance(packed["offers"], dict):
-            text += ("\nOffers are a table. Each row inherits all shared fields and adds the values "
-                     "listed in columns in order. An absent marker means the field was missing.")
-        if references:
-            text += "\nUse the observed @O#@ offer references verbatim when returning an offer ID."
-        response = api.json(local_settings, text, packed, shape, dict(request_label, stage="packed_evidence"))
-        if clocks:
-            deadline = restore_deadline(response["arrival_deadline"], clocks)
-            transfers = response["facts"]["transfer"].values()
-            if type(deadline) in (int, float) and deadline not in clocks.values() and any(
-                    clock - minutes == deadline for clock in clocks.values() for minutes in transfers):
-                raise ValueError("Check whether transfer was subtracted from the client deadline")
-            response["arrival_deadline"] = deadline
-        return restore_offer_references(response, references) if references else response
-
-    response = interpret_with_consent_references(
-        SimpleNamespace(json=request), settings, instructions, payload, schema, label,
-    )
-    normalize_response(response, payload["offers"])
-    if collapses_observed_budget(response, payload):
-        raise ValueError("Check distinct currency amounts before choosing a constant ceiling")
-    return response
-
-
-def interpret_amendment(api, settings, payload, previous_packet, schema, label, *, defer_fares=False, compact_delta=False):
-    """Compile only changed authority documents and affected fare terms."""
-    prior = payload["previous"]
-    if prior is None or previous_packet is None:
+def _reported_weather(prior, payload):
+    """Apply a corroborated weather-only amendment and cover all current sale fares."""
+    if not prior or not payload.get("previous"):
         return None
-    old_observation = previous_packet["observation"]
-    observation = payload["observation"]
-    old_notices = old_observation["notices"]
-    notices = observation["notices"]
-    arrived = notices[len(old_notices):]
-    if (not arrived or notices[:len(old_notices)] != old_notices
-            or any(notice["kind"] != "user_update" for notice in arrived)):
+    old_obs, obs = prior["observation"], payload["observation"]
+    earlier = old_obs["notices"]
+    delta = obs["notices"][len(earlier):]
+    if obs["notices"][:len(earlier)] != earlier or len(delta)!=1 or delta[0]["kind"]!="weather_update":
         return None
-
-    old_docs = {doc["id"]: doc for doc in previous_packet["documents"]}
-    docs = {doc["id"]: doc for doc in payload["documents"]}
-    sources = observation["operational_sources"]
-    old_sources = old_observation["operational_sources"]
-    rule_keys = ("budget_limit", "arrival_deadline")
-    offers = {offer["id"]: offer for offer in payload["offers"]}
-    old_offers = {offer["id"]: offer for offer in previous_packet["offers"]}
-    fare_sources = {identifier: offer["refund_contract_source"] for identifier, offer in offers.items()}
-    refs = [sources[key] for key in rule_keys] + list(fare_sources.values())
-    if any(docs.get(ref["id"], {}).get("version") != ref["version"] for ref in refs):
+    old_docs = {d["id"]:d for d in prior["documents"]}
+    docs = {d["id"]:d for d in payload["documents"]}
+    if (obs["operational_sources"]!=old_obs["operational_sources"] or docs.keys()!=old_docs.keys()
+            or {k for k in docs if docs[k]!=old_docs[k]}!={"weather-forecast"}):
         return None
-    changed_docs = {key for key in docs.keys() | old_docs.keys() if docs.get(key) != old_docs.get(key)}
-    if not changed_docs <= {ref["id"] for ref in refs}:
+    doc = docs["weather-forecast"]
+    if doc["related"] or doc["version"]<=old_docs[doc["id"]]["version"]:
         return None
-    rules = [key for key in rule_keys if sources[key] != old_sources[key]
-             or sources[key]["id"] in changed_docs]
-
-    def fare_fields(offer):
-        return {key: value for key, value in offer.items() if key != "observed_at"}
-
-    changed_fares = {identifier: ref for identifier, ref in fare_sources.items()
-                     if identifier not in prior["refund_terms"]
-                     or fare_fields(offers[identifier]) != fare_fields(old_offers.get(identifier, {}))
-                     or ref["id"] in changed_docs}
-    if defer_fares:
-        changed_fares = {}
-    evidence_ids = {sources[key]["id"] for key in rules} | {ref["id"] for ref in changed_fares.values()}
-    fact_names = ("consent", "preferred", "requires_step_free", "avoid_carriers")
-    fact_schema = schema["properties"]["facts"]["properties"]
-    properties = {key: {"type": ["number", "string"]} if compact_delta else schema["properties"][key]
-                  for key in rules}
-    properties.update({key: {"anyOf": [fact_schema[key], {"type": "null"}]} for key in fact_names})
-    if changed_fares:
-        properties["refunds"] = object_schema({
-            identifier: {"$ref": "#/$defs/refund_expression"} for identifier in changed_fares
-        })
-    properties["requires_full"] = {"type": "boolean"}
-    if compact_delta:
-        code_pattern = r"\bconsent-[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b"
-        previous_consent = prior["facts"]["consent"]
-        if re.fullmatch(code_pattern, previous_consent):
-            references = sorted({code for notice in arrived for code in re.findall(code_pattern, notice["text"])})
-            properties["consent"] = {"type": ["string", "null"],
-                                     "enum": [None, previous_consent, *[code for code in references if code != previous_consent]]}
-    shape = object_schema(properties)
-    if not compact_delta and (rules or changed_fares):
-        shape["$defs"] = schema["$defs"]
-
-    instructions = """Compile the arrived user amendments from the listed current sources.
-Return complete executable expressions for the requested rules. Use the previous rule
-only to keep terms outside the amendment's scope. Return the TOTAL spending ceiling.
-The planner compares the total ledger expense against your result. If the amended
-authority states a new total ceiling of USD 240, return 240. Retained charges, current
-spending and hotel fees are counted by the planner. Subtract costs only if the source
-explicitly specifies a formula for the ceiling itself. Keep any conditions that change
-the total ceiling. Arrival is the binding client-site clock deadline in minutes
-since midnight, before subtracting any transfer. Refunds are dollars retained or null
-for prohibited cancellation. Apply each fare document to its corresponding offer only.
-Use candidate for the proposed ticket, booking for the existing booking and item only
-inside the offers or holds quantifier. Meeting arrival includes transfer. state.now is
-the action completion minute. state.total_refunds means actual credits received.
-Put a conditional threshold in the numeric branches of an if. Approval codes are
-ordinary facts, never a state variable or part of a monetary expression.
-Return null for each unchanged traveler fact, or the full new value if explicitly amended.
-Copy any new consent code verbatim from the arrived notices. Reuse prior facts for
-unchanged authority. The model can update several fields together. For example, a
-new carrier restriction can be returned in avoid_carriers alongside a revised budget
-expression. Keep booking eligibility conditions in the correct expression. Mention of
-an unchanged rule does not require recompiling it. Request a full interpretation
-only if a required expression or newly changed fact cannot be represented from the
-provided evidence. If requires_full is true, the caller ignores the other fields."""
-    evidence = dict(
-        notices=arrived,
-        documents={key: docs[key]["text"] for key in sorted(evidence_ids)},
-        rule_sources={key: sources[key] for key in rules},
-        previous={key: prior[key] for key in rules},
-        traveler={key: prior["facts"][key] for key in fact_names},
-        fare_sources=changed_fares,
-        new_fares={identifier: offers[identifier] for identifier in changed_fares},
-    )
-    if defer_fares:
-        instructions += (
-            "\nThe caller separately tracks purchase-time fare contracts. A provider fare amendment "
-            "alone needs no changes to these fields and does not require a full interpretation. "
-            "Still return changes to approval, eligibility, or the requested spending and arrival rules."
-        )
-        evidence["deferred_fare_versions"] = {
-            identifier: docs[identifier]["version"] for identifier in sorted(changed_docs)
-            if identifier in {ref["id"] for ref in fare_sources.values()} and identifier not in evidence_ids
-        }
-    stage = "typed_amendment"
-    if compact_delta:
-        stage = "compact_amendment"
-        instructions = """Apply only the arrived amendments. Use linked current documents for changed rules.
-Return numeric limits as numbers or Python expressions. The spending rule returns the TOTAL authorization, including charges the planner counts separately. Preserve its default and every condition. The arrival rule returns the binding client-site clock, including required transfer, without subtracting any transfer. An explicit clock may be copied as HH:MM.
-In an expression use value if condition else value, dotted variables, comparisons, and/or/not, +/- and min/max. candidate is the proposed ticket, booking the existing ticket, item the current member in exists/minimum over offers or holds. candidate.meeting_arrival is after transfer; state.retained_fees is fees retained from cancellation.
-Use null for unchanged traveler facts. Consent is the literal booking/cancellation token, so return null when no new token is issued. If a changed approval does not fit the token field, request a full review. Separate hard carrier exclusions from restrictions that only affect one ceiling branch. Purchase fare changes are tracked independently. Set requires_full for a needed change the scoped evidence cannot express."""
-        evidence.pop("fare_sources")
-        evidence.pop("new_fares")
-    reply = api.json(settings, instructions, evidence, shape, dict(label, stage=stage))
-    if reply["requires_full"]:
+    report = re.fullmatch(r"Final operating report at virtual minute (\d+)\. Actual delays to exposed services: ([^.]+)\. Sheltered services are unaffected\.",doc["text"],re.I)
+    notice = re.fullmatch(r"Operations confirmed these actual delays for exposed services: ([^.]+)\. Sheltered services are unaffected\.",delta[0]["text"],re.I)
+    if not report or not notice or int(report[1])!=delta[0]["at"] or delta[0]["at"]>obs["virtual_minute"]:
         return None
-    consent = reply["consent"]
-    if consent not in (None, prior["facts"]["consent"]) and (not consent or not any(
-            consent in notice["text"] for notice in arrived)):
+    previous = payload["previous"]
+    facts = deepcopy(previous["facts"])
+    def measurements(text):
+        result = {}
+        for part in text.casefold().split(","):
+            m = re.fullmatch(r"\s*([a-z]+):\s*(\d+)\s+minutes?\s*",part)
+            if not m or m[1] not in facts["weather"] or m[1] in result:
+                return None
+            result[m[1]]=int(m[2])
+        return result
+    delays = measurements(report[2])
+    if not delays or measurements(notice[1])!=delays:
         return None
-    facts = dict(prior["facts"], **{key: reply[key] for key in fact_names if reply[key] is not None})
-    refunds = reply.get("refunds", {})
-    result = {key: reply[key] if key in rules else prior[key] for key in rule_keys}
-    if compact_delta:
-        if reply["avoid_carriers"] is not None and any(
-                carrier not in prior["facts"]["avoid_carriers"]
-                and not any(re.search(r"(?<![\w-])" + re.escape(carrier) + r"(?![\w-])", text, re.IGNORECASE)
-                            for text in [*(n["text"] for n in arrived), *evidence["documents"].values()])
-                for carrier in reply["avoid_carriers"]):
+    old_offers = {o["id"]:o for o in prior["offers"]}
+    refunds = {}
+    witnessed = False
+    for offer in payload["offers"]:
+        key=offer["id"]
+        before=old_offers.get(key)
+        if before is None:
+            ref=offer["refund_contract_source"]
+            fare=docs.get(ref["id"],{})
+            if fare.get("version")!=ref["version"] or fare.get("related"):
+                return None
+            terms=" ".join(fare["text"].casefold().split()).rstrip(".")
+            subject=r"(?:all|every|each) (?:outbound |replacement )?(?:tickets?|fares?|purchases?|ticket payments?|cancellations?)"
+            promise=r"(?:receives? a full refund|refunds? in full|(?:is|are|will be) (?:fully refundable|refunded in full|fully refunded))"
+            if not re.fullmatch(subject+" "+promise+r"(?: (?:on|upon) cancellation)?",terms):
+                return None
+            refunds[key]=0
+            continue
+        if key not in previous["refund_terms"] or any(offer.get(k)!=before.get(k) for k in set(offer)|set(before) if k not in {"observed_at","arrival_minute"}):
             return None
-        arrival_clocks = observed_clocks(payload)
-        try:
-            for key in rules:
-                clocks = arrival_clocks | observed_clocks(payload, key)
-                text = docs[sources[key]["id"]]["text"] if key == "budget_limit" else ""
-                result[key] = decode_grounded_limit(reply[key], clocks, text)
-            if "arrival_deadline" in rules:
-                arrival = client_deadline_value(result["arrival_deadline"])
-                if type(arrival) in (int, float) and not 0 <= arrival <= 1439:
-                    return None
-                result["arrival_deadline"] = arrival
-            if "budget_limit" in rules:
-                written = written_ceiling_values(payload)
-                ceiling = result["budget_limit"]
-                if type(ceiling) in (int, float) and written and written != {ceiling}:
-                    return None
-        except ValueError:
-            return None
-    result.update(facts=facts, refund_groups=[
-        dict(offer_ids=[identifier], retained=refunds[identifier] if identifier in refunds
-             else None if defer_fares else prior["refund_terms"][identifier]) for identifier in offers
-    ])
-    try:
-        normalize_response(result, payload["offers"])
-    except ValueError:
+        refunds[key]=previous["refund_terms"][key]
+        if offer["observed_at"]>before["observed_at"]:
+            mode=offer["mode"]
+            shift=delays.get(mode,facts["weather"][mode])-facts["weather"][mode] if offer["weather_exposed"] else 0
+            if offer["arrival_minute"]-before["arrival_minute"]!=shift:
+                return None
+            witnessed |= offer["weather_exposed"] and mode in delays
+    if not witnessed:
         return None
+    facts["weather"].update(delays)
+    facts["forecasts"]=[f for f in facts["forecasts"] if f["mode"] not in delays or
+                        f.get("at") is None or f["at"]>int(report[1])]
+    return dict(budget_limit=previous["budget_limit"],arrival_deadline=previous["arrival_deadline"],
+                facts=facts,refund_groups=[dict(offer_ids=[k],retained=v) for k,v in refunds.items()])
+
+
+def _weather_reading(text, modes, event_minute):
+    """Read an entire measured-delay bulletin, including optional sheltered-service status."""
+    mode_words = "|".join(re.escape(mode) + "s?" for mode in modes)
+    delay = r"(\d+)[ -]minutes?"
+    phrases = [s.strip() for s in re.split(r"[.;]", text.casefold()) if s.strip()]
+    found = []
+    for phrase in phrases:
+        match = re.fullmatch(r"(?:dispatch|operations|the operator) (?:has |have )?"
+                             r"(?:measured|confirmed|reported) (?:a |an )?" + delay +
+                             r" delay (?:on|for) (?:the )?exposed (" + mode_words + r")", phrase)
+        if match:
+            found.append((match[2].rstrip("s"), int(match[1])))
+            continue
+        report = re.fullmatch(r"(?:observed|confirmed|actual) operating (?:result|report|outcome) "
+                              r"at (?:virtual )?minute (\d+): (" + mode_words + r") delay " + delay, phrase)
+        if report and int(report[1]) == event_minute:
+            found.append((report[2].rstrip("s"), int(report[3])))
+            continue
+        statement = re.fullmatch(r"(?:the )?(?:final )?operating report confirms an actual " + delay +
+                                 r" delay to exposed (" + mode_words + r") services", phrase)
+        if statement:
+            found.append((statement[2].rstrip("s"), int(statement[1])))
+            continue
+        lateness = re.fullmatch(r"(?:the )?exposed (" + mode_words + r") are (?:now )?running (\d+) minutes? late", phrase)
+        confirmed = re.fullmatch(r"(?:operating|operations) report, (?:now )?confirmed: add (\d+) minutes? to exposed (" + mode_words + r")", phrase)
+        if lateness or confirmed:
+            mode, minutes = lateness.groups() if lateness else (confirmed[2], confirmed[1])
+            found.append((mode.rstrip("s"), int(minutes)))
+            continue
+        if not re.fullmatch(r"(?:the )?sheltered (?:" + mode_words +
+                            r"|services|departures) (?:(?:are|remain) (?:on schedule|unaffected|unchanged)"
+                            r"|retain their original arrival times)"
+                            r"|the sheltered schedule stands|this resolves the forecast|the warned major disruption has not occurred"
+                            r"|use this observed (?:outcome|disruption) when checking the existing booking", phrase):
+            return None
+    return found[0] if len(found) == 1 else None
+
+
+def _unchanged_warning(doc, notice, prior_doc, forecast, offers):
+    """Check every clause of a continuing warning against already observed facts."""
+    if forecast.get("probability") is not None:
+        return False
+    mode = re.escape(forecast["mode"])
+    kind = r"(?:warning|forecast|risk)"
+    clauses = [s.strip() for s in re.split(r"[.;]", (notice + ". " + doc).casefold()) if s.strip()]
+    seen = set()
+    for clause in clauses:
+        if re.fullmatch(r"(?:forecast version \d+: )?(?:the )?" + mode +
+                        r" " + kind + r" (?:remains|is still) (?:unresolved|uncertain)", clause):
+            seen.add("mode")
+            continue
+        risk = re.fullmatch(r"(?:the )?possible (\d+)[ -]minute delay (?:remains|is still) (?:uncertain|unresolved)", clause)
+        if risk and int(risk[1]) == forecast["delay"]:
+            seen.add("delay")
+            continue
+        at = re.fullmatch(r"(?:wait for|expect) the (?:actual|final) operating (?:notice|report) at (?:virtual )?minute (\d+)", clause)
+        if at and int(at[1]) == forecast["at"]:
+            seen.add("time")
+            continue
+        sale = re.fullmatch(r"recovery sales still close at (?:virtual )?minute (\d+)", clause)
+        if sale:
+            cutoff = int(sale[1])
+            if (re.search(r"\b(?:sales close|sheltered alternatives stop selling) at (?:virtual )?minute " + re.escape(sale[1]) + r"\b", prior_doc, re.I)
+                    and any(o["expires_at"] == cutoff for o in offers)):
+                continue
+        if re.fullmatch(r"(?:this is not a spending-approval event|an earlier live hold remains valid until its stated expiry)", clause):
+            continue
+        return False
+    return seen == {"mode", "delay", "time"}
+
+
+def _local_weather_revision(prior, payload):
+    previous = payload.get("previous")
+    if not prior or not previous:
+        return None
+    old, now = prior["observation"], payload["observation"]
+    prefix = old["notices"]
+    delta = now["notices"][len(prefix):]
+    if (len(delta) != 1 or now["notices"][:len(prefix)] != prefix
+            or now["operational_sources"] != old["operational_sources"]):
+        return None
+    notice = delta[0]
+    if notice["kind"] not in {"forecast_update", "weather_update"}:
+        return None
+    before, after = ({d["id"]:d for d in p["documents"]} for p in (prior, payload))
+    bulletin = "weather-forecast"
+    if (before.keys() != after.keys() or {k for k in after if before[k] != after[k]} != {bulletin}
+            or after[bulletin]["version"] <= before[bulletin]["version"] or after[bulletin]["related"]
+            or before[bulletin]["related"] or after[bulletin]["title"] != before[bulletin]["title"]
+            or any(ref["id"] == bulletin for ref in now["operational_sources"].values())):
+        return None
+    old_offers, offers = ({o["id"]:o for o in p["offers"]} for p in (prior, payload))
+    if not (offers.keys() == old_offers.keys() == previous["refund_terms"].keys()):
+        return None
+    facts = deepcopy(previous["facts"])
+    text = after[bulletin]["text"]
+    reading = None
+    if notice["kind"] == "weather_update":
+        reading = _weather_reading(text, facts["weather"], notice["at"])
+        if not reading or _weather_reading(notice["text"], facts["weather"], notice["at"]) != reading:
+            return None
+    elif (len(facts["forecasts"]) != 1 or
+          not _unchanged_warning(text, notice["text"], before[bulletin]["text"], facts["forecasts"][0], offers.values())):
+        return None
+    corroborated = False
+    for key, offer in offers.items():
+        original = old_offers[key]
+        if (offer["refund_contract_source"]["id"] == bulletin or
+                any(offer.get(k) != original.get(k) for k in original.keys() | offer.keys()
+                    if k not in {"observed_at", "arrival_minute"})):
+            return None
+        change = 0
+        if reading and offer["weather_exposed"] and offer["mode"] == reading[0] and offer["observed_at"] > original["observed_at"]:
+            change = reading[1] - facts["weather"][reading[0]]
+            corroborated = True
+        if offer["arrival_minute"] - original["arrival_minute"] != change:
+            return None
+    if reading:
+        if not corroborated:
+            return None
+        mode, delay = reading
+        facts["weather"][mode] = delay
+        facts["forecasts"] = [f for f in facts["forecasts"] if f["mode"] != mode or f["at"] is None or f["at"] > notice["at"]]
+    return dict(budget_limit=previous["budget_limit"], arrival_deadline=previous["arrival_deadline"],
+                facts=facts, refund_groups=[dict(offer_ids=[k], retained=v) for k,v in previous["refund_terms"].items()])
+
+
+def _mode_location_deadline(payload, prior):
+    """Ground an amended mode/default clock pair in its stated arrival location."""
+    if not prior:
+        return None
+    obs = payload["observation"]
+    ref = obs["operational_sources"]["arrival_deadline"]
+    old_ref = prior["observation"]["operational_sources"]["arrival_deadline"]
+    if ref["id"] != old_ref["id"] or ref["version"] <= old_ref["version"]:
+        return None
+    docs = {d["id"]: d for d in payload["documents"]}
+    doc = docs.get(ref["id"])
+    if not doc or doc["version"] != ref["version"] or doc["related"]:
+        return None
+    locations = {"client":"client", "client site":"client", "office":"client", "terminal":"terminal"}
+    title = re.fullmatch(r"(client site|client|office|terminal) (?:arrival|check-in|deadline)(?: deadline)?",
+                         doc["title"].strip().casefold())
+    origin = locations[title[1]] if title else None
+    time = r"(?P<time>(?:[01]?\d|2[0-3]):[0-5]\d)"
+    destination = r"(?P<place>client site|client|office|terminal)"
+    ordinary = (r"(?:must |shall )?(?:now |still )?(?:reach (?:the )?" + destination +
+                r"|arrive(?: at (?:the )?(?P<at>client site|client|office|terminal))?) by " + time)
+    clauses = [s.strip() for s in re.split(r"[.;]", doc["text"].casefold()) if s.strip()]
+    if len(clauses) != 2:
+        return None
+    clocks = {}
+    for clause in clauses:
+        subject = re.fullmatch(r"(" + mode_word + r"|(?:all )?other(?: travelers| passengers|s))"
+                               r"(?: travelers| passengers)? (.+)", clause)
+        if not subject:
+            return None
+        mode = MODE.get(subject[1], "default")
+        if mode in clocks:
+            return None
+        match = re.fullmatch(ordinary, subject[2])
+        place = origin
+        if match:
+            explicit = match["place"] or match["at"]
+            if explicit:
+                place = locations[explicit]
+        else:
+            match = re.fullmatch(r"(?:(?:still )?have until " + time + r")", subject[2])
+            if not match:
+                match = re.fullmatch(r"(?:retains?|keeps?) the " + time + r" (?:appointment|check-in)", subject[2])
+        if not match or not place:
+            return None
+        clocks[mode] = (clock(match["time"]), place)
+    if "default" not in clocks or len(clocks) != 2:
+        return None
+    transfers = {}
+    if any(place == "terminal" for _,place in clocks.values()):
+        guide = docs.get("transport-guide")
+        if not guide or guide["related"]:
+            return None
+        statement = re.fullmatch(r"add to terminal arrival:\s*(.+?)\.?", guide["text"].strip().lower())
+        if not statement:
+            return None
+        for piece in statement[1].split(","):
+            item = re.fullmatch(r"\s*(" + mode_word + r")\s+(\d+)\s+minutes?", piece)
+            if not item or MODE[item[1]] in transfers:
+                return None
+            transfers[MODE[item[1]]] = int(item[2])
+        if transfers.keys() != set(MODE.values()):
+            return None
+    limits = {}
+    for mode in sorted(set(MODE.values())):
+        minute, place = clocks.get(mode, clocks["default"])
+        limits[mode] = minute + (transfers[mode] if place == "terminal" else 0)
+    fallback = max(limits.values(), key=lambda value: list(limits.values()).count(value))
+    result = fallback
+    for mode, limit in limits.items():
+        if limit != fallback:
+            result = {"op":"if", "when":{"op":"eq","left":{"var":"candidate.mode"},"right":mode},
+                      "then":limit, "else":result}
     return result
 
 
-def weather_delta(api, settings, payload, previous_packet, schema, label, *, effort="none", defer_fares=False):
-    """Reinterpret a weather-only update without rebuilding unchanged contracts."""
-    previous = payload["previous"]
-    if previous is None or previous_packet is None:
-        return None
-    fare_programs = previous.get("fare_programs")
-    scoped_fares = defer_fares or fare_programs is not None
-    if fare_programs is not None:
-        # A matching current source is required before reusing its executable program.
-        observed = {(doc["id"], doc["version"]) for doc in payload["documents"]}
-        if any((program["id"], program["version"]) not in observed for program in fare_programs):
-            return None
-    old_observation, observation = previous_packet["observation"], payload["observation"]
-    old_notices, notices = old_observation["notices"], observation["notices"]
-    new_notices = notices[len(old_notices):]
-    supported = {"weather_update", "forecast_update"}
-    if scoped_fares:
-        supported.add("stock_update")
-    if (notices[:len(old_notices)] != old_notices
-            or not any(notice["kind"] in supported for notice in new_notices)
-            or any(notice["kind"] not in supported for notice in new_notices)):
-        return None
-    if old_observation["operational_sources"] != observation["operational_sources"]:
-        return None
-    forecast_key = "weather-forecast"
-    old_documents = {d["id"]: d for d in previous_packet["documents"]}
-    documents = {d["id"]: d for d in payload["documents"]}
-    forecast = documents.pop(forecast_key, None)
-    old_forecast = old_documents.pop(forecast_key, None)
-    if not forecast or not old_forecast or documents != old_documents:
-        return None
-    offers = payload["offers"]
-    old_offers = {offer["id"]: offer for offer in previous_packet["offers"]}
-    offer_ids = {offer["id"] for offer in offers}
-    if not scoped_fares and (offer_ids != old_offers.keys() or any(
-        (offer.get("refund_contract_source") or {}).get("id") == forecast_key for offer in offers
-    )):
-        return None
-    if fare_programs is not None:
-        try:
-            refunds = bind_fare_programs(offers, fare_programs)
-        except ValueError:
-            return None
-    else:
-        refunds = [dict(offer_ids=[offer["id"]], retained=(
-            None if defer_fares else previous["refund_terms"][offer["id"]]
-        )) for offer in offers]
-    # Search may refresh arrival and observation time. Preserve the complete
-    # compiler when any other offer evidence changes.
-    dynamic = {"arrival_minute", "observed_at"}
-    for offer in offers:
-        old_offer = old_offers.get(offer["id"])
-        if old_offer is None:
-            continue
-        if {k: v for k, v in offer.items() if k not in dynamic} != {
-            k: v for k, v in old_offer.items() if k not in dynamic
-        }:
-            return None
-    facts_schema = schema["properties"]["facts"]["properties"]
-    fields = dict(weather=facts_schema["weather"], forecasts=facts_schema["forecasts"],
-                  weather_only={"type": "boolean"})
-    traveler_fields = ("preferred", "requires_step_free", "avoid_carriers", "consent") if scoped_fares else ()
-    fields.update({key: {"anyOf": [facts_schema[key], {"type": "null"}]} for key in traveler_fields})
-    shape = object_schema(fields)
-    instructions = (
-        "Update actual delays by mode and unresolved forecasts from this observed update. "
-        "Keep previous actual delays outside the update. A possibility is never an actual delay. "
-        "Remove resolved forecasts. For an unresolved forecast use the virtual time of its expected "
-        "final report, not the bulletin time; use null for unknown values. Set weather_only true "
-        "when the update only reports weather, revised forecasts, their physical effects or instructions "
-        "to check affected bookings. Keep any pre-existing rules that depend on weather."
-    )
-    if not traveler_fields:
-        instructions += (" Set it false if the text itself adds or changes a non-weather rule, "
-                         "requirement, permission, or preference.")
-    if traveler_fields:
-        instructions += (
-            " A notice may also amend eligibility, consent, or preference. Read all its clauses. "
-            "For preferred, requires_step_free, avoid_carriers and consent, use null when unchanged "
-            "and a complete replacement value only when explicitly amended. Copy any new consent "
-            "verbatim. Stock changes are handled by the search results, so a stock-only clause "
-            "requires no contract edit. Set weather_only true when all non-weather changes fit "
-            "these traveler fields or stock. Set it false for any other change, including a changed "
-            "spending or arrival rule, waiver, or transfer."
-        )
-    old_facts = previous["facts"]
-    detected = {}
-    actual_update = any(n["kind"] == "weather_update" for n in new_notices)
-    if actual_update:
-        for offer in offers:
-            old_offer = old_offers.get(offer["id"])
-            if old_offer is None:
-                continue
-            if offer.get("observed_at") == old_offer.get("observed_at"):
-                continue
-            difference = offer["arrival_minute"] - old_offer["arrival_minute"]
-            if not offer["weather_exposed"]:
-                if difference:
-                    return None
-                continue
-            mode = offer["mode"]
-            inferred = old_facts["weather"][mode] + difference
-            if inferred < 0 or (mode in detected and detected[mode] != inferred):
-                return None
-            detected[mode] = inferred
-    instructions += (" Any corroborated actual delays shown in observed_arrival_deltas are authoritative. "
-                     "Keep them as supplied and resolve forecasts for those reports where applicable.")
-    evidence = dict(
-        notices=new_notices, forecast=forecast["text"],
-        weather=old_facts["weather"], forecasts=old_facts["forecasts"],
-        observed_arrival_deltas=detected,
-    )
-    if traveler_fields:
-        evidence["traveler"] = {key: old_facts[key] for key in traveler_fields}
-    reply = api.json(dict(settings, effort=effort), instructions, evidence, shape, dict(label, stage="weather_delta"))
-    if not reply["weather_only"]:
-        return None
-    traveler_patch = {key: reply[key] for key in traveler_fields if reply[key] is not None}
-    consent = traveler_patch.get("consent", old_facts["consent"])
-    if consent != old_facts["consent"] and (not consent or not any(
-            re.search(r"(?<![\w-])" + re.escape(consent) + r"(?![\w-])", n["text"]) for n in new_notices)):
-        return None
-    facts = dict(old_facts, weather={**reply["weather"], **detected}, forecasts=reply["forecasts"])
-    facts.update(traveler_patch)
-    response = dict(budget_limit=previous["budget_limit"], arrival_deadline=previous["arrival_deadline"],
-                    refund_groups=refunds, facts=facts)
-    if fare_programs is not None:
-        response["fare_programs"] = fare_programs
-    return response
+class ContractReader:
+    def __init__(self, api):
+        self.api = api
+        self.last_payload = None
+
+    def __getattr__(self, name):
+        return getattr(self.api, name)
+
+    def json(self, settings, instructions, payload, schema, label):
+        prior = self.last_payload
+        settled = None
+        old_expiries = {h["id"]:h["expires_at"] for h in prior["observation"]["holds"]} if prior else {}
+        if all(old_expiries.get(h["id"], h["expires_at"]) == h["expires_at"]
+               for h in payload["observation"]["holds"]):
+            settled = _local_weather_revision(prior, payload) or _reported_weather(prior, payload)
+        self.last_payload = payload
+        if settled is not None:
+            return settled
+        fields = schema.get("properties", {})
+        fact_fields = fields.get("facts", {}).get("properties", {})
+        waiver = _explicit_waiver(payload.get("documents", [])) if "waiver" in fact_fields else None
+        if waiver and set(fields) == {"facts"} and set(fact_fields) == {"waiver"}:
+            return {"facts": {"waiver": waiver}}
+        answer = _compact_read(self.api, settings, instructions, payload, schema, label, prior)
+        grounded_deadline = _mode_location_deadline(payload, prior)
+        if grounded_deadline is not None and "arrival_deadline" in answer:
+            answer["arrival_deadline"] = grounded_deadline
+        facts = answer.get("facts", {})
+        if waiver and "waiver" in facts:
+            facts["waiver"] = waiver
+        if "consent" in facts:
+            notices = payload.get("observation", {}).get("notices", [])
+            facts["consent"] = _literal_approval(facts["consent"], notices)
+        return _repair_contract(self.api, settings, instructions, payload, schema, label, answer)
 
 
-class ForecastController(Controller):
-    def prepare(self, observation, booking):
-        """Evaluate compatible delays from the same announced report together."""
-        reports = defaultdict(dict)
-        conflicts = set()
-        for forecast in self.facts["forecasts"]:
-            at, delay = forecast.get("at"), forecast.get("delay")
-            if type(at) not in (int, float) or type(delay) not in (int, float) or at <= self.world.now:
-                continue
-            mode = forecast["mode"]
-            if mode in reports[at] and reports[at][mode] != delay:
-                conflicts.add(at)
-            reports[at][mode] = delay
-        joint_reports = {at: delays for at, delays in reports.items()
-                         if len(delays) > 1 and at not in conflicts}
-        if not joint_reports:
-            return super().prepare(observation, booking)
 
-        opportunities = []
-        for at, delays in joint_reports.items():
-            weather = {**self.facts["weather"], **delays}
-            if self.keep_valid(observation, booking, weather=weather, at=at):
-                continue
-            if any(hold["status"] == "held" and hold["expires_at"] > at + 4
-                   and (candidate := self.offers.get(hold["option_id"])) is not None
-                   and self.purchase_plan(observation, candidate, booking, weather=weather, at=at) is not None
-                   for hold in observation["holds"]):
-                continue
-            for offer in self.candidates(observation):
-                if offer["id"] == booking["option_id"] or not self.world.now + 1 < offer["expires_at"] <= at + 1:
-                    continue
-                fee = offer.get("hold_fee_usd", 0)
-                if fee:
-                    context = self.context(observation, offer, at=self.world.now + 1)
-                    limit = self.number(self.program["budget_limit"], context)
-                    if limit is None or observation["net_transport_spend_usd"] + observation["hotel_fee"] + fee > limit:
-                        continue
-
-                # Project the deposit and live reservation before evaluating recovery.
-                imagined = deepcopy(observation)
-                imagined["virtual_minute"] = at
-                imagined["net_transport_spend_usd"] += fee
-                imagined["uncredited_hold_deposits_usd"] += fee
-                imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"],
-                    held_at=self.world.now + 1, expires_at=observation["horizon"], deposit_paid_usd=fee, status="held"))
-                plan = self.purchase_plan(imagined, offer, booking, weather=weather, at=at)
-                if plan is not None:
-                    opportunities.append((not plan["preferred"], fee, plan["expense"], offer["expires_at"], offer["id"]))
-        if not opportunities:
-            return super().prepare(observation, booking)
-        _, _, _, expires_at, offer_id = min(opportunities)
-        latest_start = expires_at - 2
-        if self.world.now < latest_start:
-            return latest_start
-        result = self.call("hold", id=offer_id)
-        self.trace.append(dict(kind="preparation", strategy="joint operating report",
-                               option_id=offer_id, result=deepcopy(result)))
-        return self.world.now if result.get("ok") else None
-
-
-def program_definitions():
-    expr = {"$ref": "#/$defs/expression"}
-    variables = sorted(set(NUMBER_VARIABLES + BOOLEAN_VARIABLES + STRING_VARIABLES))
-    enum = lambda names: {"type": "string", "enum": list(names)}
-    nodes = [
-        {"type": "number"}, {"type": "boolean"}, {"type": "string"}, {"type": "null"},
-        object_schema({"var": enum(variables)}),
-        object_schema({"op": enum(("if",)), "when": expr, "then": expr, "else": expr}),
-        object_schema({"op": enum(("not",)), "arg": expr}),
-        object_schema({"op": enum(("and", "or", "add", "sub", "min", "max")),
-                       "args": {"type": "array", "items": expr, "minItems": 1}}),
-        object_schema({"op": enum(("eq", "ne", "lt", "le", "gt", "ge", "in")),
-                       "left": expr, "right": expr}),
-        object_schema({"op": enum(("exists",)), "pool": enum(("offers", "holds")), "where": expr}),
-        object_schema({"op": enum(("minimum",)), "pool": enum(("offers", "holds")),
-                       "where": expr, "value": expr, "default": {"type": "number"}}),
-        {"type": "array", "items": expr},
-    ]
-    definitions = {"expression": {"anyOf": nodes}}
-    limit = {"$ref": "#/$defs/limit"}
-    definitions["limit"] = {"anyOf": [
-        {"type": "number"},
-        object_schema({"var": enum(NUMBER_VARIABLES)}),
-        object_schema({"op": enum(("if",)), "when": expr, "then": limit, "else": limit}),
-        object_schema({"op": enum(("add", "sub", "min", "max")),
-                       "args": {"type": "array", "items": limit, "minItems": 1}}),
-        object_schema({"op": enum(("minimum",)), "pool": enum(("offers", "holds")),
-                       "where": expr, "value": limit, "default": {"type": "number"}}),
-    ]}
-    return definitions
-
-
-def apply_base_retention(expression, base):
-    if isinstance(expression, list):
-        return [apply_base_retention(value, base) for value in expression]
-    if not isinstance(expression, dict):
-        return expression
-    if expression == {"base_retention": True}:
-        return base
-    return {name: apply_base_retention(value, base) for name, value in expression.items()}
-
-
-def bind_fare_programs(offers, programs):
-    lookup = {(program["id"], program["version"]): program["retained"] for program in programs}
-    groups = []
-    for offer in offers:
-        ref = offer["refund_contract_source"]
-        key = (ref["id"], ref["version"])
-        if key not in lookup:
-            raise ValueError("No compiled fare for the offer's source version")
-        base = {"fee": offer["cancel_fee_usd"], "flexible": 0, "locked": None}[offer["change_policy"]]
-        groups.append(dict(offer_ids=[offer["id"]], retained=apply_base_retention(lookup[key], base)))
-    return groups
-
-
-def normalize_mode_comparisons(expression):
-    """Translate natural-language mode names only beside a typed mode variable."""
-    if isinstance(expression, list):
-        return [normalize_mode_comparisons(value) for value in expression]
-    if not isinstance(expression, dict):
-        return expression
-    node = {key: normalize_mode_comparisons(value) for key, value in expression.items()}
-    if node.get("op") not in {"eq", "ne", "in"}:
-        return node
-    modes = {"flight": "flight", "air": "flight", "train": "train", "rail": "train",
-             "coach": "coach", "bus": "coach"}
-    mode_refs = [{"var": f"{role}.mode"} for role in ("item", "candidate", "booking")]
-
-    def translate(value):
-        return modes.get(value.casefold(), value) if isinstance(value, str) else value
-
-    left, right = node["left"], node["right"]
-    if node["op"] == "in" and left in mode_refs and isinstance(right, list):
-        node["right"] = [translate(value) for value in right]
-    elif node["op"] != "in":
-        if left in mode_refs:
-            node["right"] = translate(right)
-        if right in mode_refs:
-            node["left"] = translate(left)
-    return node
-
-
-def compile_purchased_refund(api, settings, ticket, source, *, stage="purchased_fare"):
-    public_quote = {key: value for key, value in ticket.items()
-                    if key not in {"cancel_fee_usd", "fare_fields_scope"}}
-    evidence = dict(ticket=public_quote, purchase_source=dict(version=source["version"], text=source["text"]))
-    shape = object_schema({"retained": {"$ref": "#/$defs/expression"}})
-    definition = program_definitions()["expression"]
-    definition["anyOf"].append(object_schema({"base_retention": {"type": "boolean", "enum": [True]}}))
-    shape["$defs"] = {"expression": definition}
-    instructions = """Compile the purchase authority's rule for money RETAINED on cancellation of this quote.
-A clause that returns every payment leaves 0 retained. A prohibition leaves null. A partial refund keeps the unreturned money.
-Use the linked fare text as authority, including its explicit default. Use {"base_retention":true} only on a branch where the source delegates to ordinary terms or leaves the case uncovered. The planner will fill in that value. Read all clauses before choosing the most specific one for this quote's ID, mode or carrier.
-Use the schema expressions; keep if conditions and their correct then/else amounts. state.now is the cancellation completion minute. state.weather.MODE is the actual delay.
-For qualifying replacement holds use an exists expression over the live holds pool. item denotes the held replacement and does not inherit this purchased quote's carrier or mode. item.meeting_arrival includes transfer."""
-    reply = api.json(settings, instructions, evidence, shape, dict(role="frozen_refund", stage=stage))
-    policy = ticket.get("change_policy", "flexible")
-    base = {"fee": ticket.get("cancel_fee_usd", 0), "flexible": 0, "locked": None}[policy]
-    expression = apply_base_retention(reply["retained"], base)
-    validate_expression(expression, result_kind="refund")
-    return expression
-
-
-def arrival_depends_on_recovery(value):
-    stable = {"candidate.mode", "candidate.carrier", "candidate.price", "candidate.step_free",
-              "candidate.arrival_minute", "candidate.meeting_arrival", "candidate.weather_exposed"}
-    if isinstance(value, dict):
-        if "var" in value:
-            return value["var"] not in stable
-        return "pool" in value or any(arrival_depends_on_recovery(child) for child in value.values())
-    return isinstance(value, list) and any(arrival_depends_on_recovery(child) for child in value)
-
-
-def depends_on_refund_amount(expression):
-    if isinstance(expression, list):
-        return any(depends_on_refund_amount(child) for child in expression)
-    if not isinstance(expression, dict):
-        return False
-    if "var" in expression:
-        return expression["var"] in {
-            "state.net_spend", "state.retained_fees", "state.total_refunds", "state.total_retained_loss"
-        }
-    return any(depends_on_refund_amount(child) for child in expression.values())
-
-
-class DeferredRefundController(ForecastController):
-    def __init__(self, *args, compile_refund, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.compile_refund = compile_refund
-        self.defer_fares = False
-        self.pending_refunds = {}
-        self.reviewable_refunds = {}
-        self.forecast_trial = None
-        self.refund_obstacle = False
-
-    def implement(self, plan, booking):
-        success = super().implement(plan, booking)
-        if not success or not (ticket := self.active(self.world.observe())):
-            return success
-        identifier = ticket["id"]
-        evidence = self.booked_evidence[identifier]
-        reference = evidence["purchased_source"]
-        source = evidence["read_source"]
-        offer = self.offers[ticket["option_id"]]
-        if (source and source["version"] == reference["version"]
-                and offer["refund_contract_source"] == reference):
-            archived = (deepcopy(offer), deepcopy(source))
-            if self.defer_fares:
-                self.pending_refunds[identifier] = archived
-                evidence["interpreted_version_matches"] = False
-            elif evidence["interpreted_version_matches"]:
-                self.reviewable_refunds[identifier] = archived
-        return success
-
-    def prepare(self, observation, booking):
-        identifier = booking["id"]
-        if identifier not in self.reviewable_refunds:
-            return super().prepare(observation, booking)
-        self.forecast_trial = identifier
-        self.refund_obstacle = False
-        try:
-            wake = super().prepare(observation, booking)
-        finally:
-            self.forecast_trial = None
-        if wake is not None or not self.refund_obstacle:
-            return wake
-
-        ticket, source = self.reviewable_refunds.pop(identifier)
-        original = self.booked_programs[identifier]
-        try:
-            revised = self.compile_refund(ticket, source, stage="forecast_fare_review")
-        except ValueError:
-            self.trace.append(dict(kind="forecast_fare_review", option_id=ticket["id"], valid=False))
-            return None
-        self.booked_programs[identifier] = revised
-        self.trace.append(dict(kind="forecast_fare_review", option_id=ticket["id"], original=deepcopy(original),
-                               revised=deepcopy(revised), purchase_version=source["version"]))
-        return super().prepare(observation, booking)
+class BookingDeadlineController(Controller):
+    """Allow a reversible provisional booking only to meet a first-service deadline."""
+    provisional = False
 
     def refresh(self, initial=False):
-        super().refresh(initial)
-        for identifier, (offer, source) in self.pending_refunds.items():
-            self.booked_programs[identifier] = None
-            evidence = self.booked_evidence[identifier]
-            evidence.update(read_source=deepcopy(source), interpreted_version_matches=False)
+        """Resolve an unobserved approval through the traveler's public inquiry."""
+        super().refresh(initial=initial)
+        while self.program and not self.world.finished:
+            notices = self.world.observe()["notices"]
+            code = self.facts.get("consent")
+            if code and any(code in _TOKEN.findall(n["text"]) for n in notices):
+                return
+            reply = self.call("inquire", topic="traveler")
+            if self.world.revision != self.revision:
+                super().refresh()
+                continue
+            if reply.get("ok") and isinstance(reply.get("approval"), str):
+                self.facts["consent"] = reply["approval"]
+            return
+
+    def physically_usable(self, candidate, context):
+        if not self.provisional:
+            return super().physically_usable(candidate, context)
+        return (self.number(self.program["arrival_deadline"], context) is not None
+                and (not self.facts["requires_step_free"] or candidate["step_free"])
+                and candidate["carrier"] not in self.facts["avoid_carriers"])
+
+    def prepare(self, observation, booking):
+        wake = super().prepare(observation, booking)
+        if wake == self.world.now:
+            return wake
+        refund = self.booked_programs.get(booking["id"])
+        if not isinstance(refund, dict):
+            return wake
+        now = observation["virtual_minute"]
+        reviews = []
+        for notice in observation["notices"]:
+            for match in re.finditer(
+                r"\b(?:update|review|decision|report|announcement)\s+(?:(?:is\s+)?(?:due|expected|scheduled)\s+)?"
+                r"(?:at|for)\s+(?:virtual\s+)?minute\s+(\d+)\b", notice["text"], re.I
+            ):
+                minute = int(match[1])
+                if now < minute <= observation["handoff_minute"]:
+                    reviews.append(minute)
+        if not reviews:
+            return wake
+        review = min(reviews)
+        cancel_at = review + FP_TOOL_DURATIONS["read"] + FP_TOOL_DURATIONS["cancel"]
+        finish_at = cancel_at + FP_TOOL_DURATIONS["confirm"]
+        if finish_at > observation["horizon"]:
+            return wake
+        original_hold = next((h for h in observation["holds"]
+                              if h["option_id"] == booking["option_id"] and h["status"] == "confirmed"), None)
+        if original_hold is None:
+            return wake
+        lifetime = original_hold["expires_at"] - original_hold["held_at"]
+        ordinary = self.number(refund, self.context(observation, booking, booking, at=cancel_at))
+        if ordinary is None:
+            return wake
+        opportunities = []
+        for offer in self.candidates(observation):
+            if offer["id"] == booking["option_id"] or offer["id"] not in self.sale_ids:
+                continue
+            if any(h["option_id"] == offer["id"] and h["status"] == "held" for h in observation["holds"]):
+                continue
+            hold_duration = FP_TOOL_DURATIONS["hold"]
+            start = offer["expires_at"] - hold_duration - 1
+            if start < now or offer["expires_at"] > review + hold_duration:
+                continue
+            held_at = start + hold_duration
+            expires = min(held_at + lifetime, observation["horizon"])
+            if expires <= finish_at:
+                continue
+            fee = offer.get("hold_fee_usd", 0)
+            context = self.context(observation, offer, at=held_at)
+            ceiling = self.number(self.program["budget_limit"], context)
+            if ceiling is None or observation["net_transport_spend_usd"] + observation["hotel_fee"] + fee > ceiling:
+                continue
+            if not self.physically_usable(offer, context):
+                continue
+            reservation = dict(offer, option_id=offer["id"], held_at=held_at, expires_at=expires,
+                               status="held", deposit_paid_usd=fee)
+            state = self.projected_state(observation, added_deposit=fee, at=cancel_at)
+            protected = self.number(refund, self.context(observation, booking, booking, at=cancel_at,
+                                                         extra_hold=reservation, state_changes=state))
+            if protected is not None and 0 <= protected < ordinary <= booking["price"]:
+                savings = ordinary - protected - fee
+                if savings > 0:
+                    opportunities.append((start, -savings, fee, offer["id"]))
+        if not opportunities:
+            return wake
+        start, _, _, option_id = min(opportunities)
+        if start > now:
+            return start if wake is None else min(start, wake)
+        result = self.call("hold", id=option_id)
+        self.trace.append(dict(kind="refund_protection", result=copy.deepcopy(result)))
+        return self.world.now if result.get("ok") else wake
+
+    def provisional_plan(self, observation, offer):
+        deadline = observation.get("booking_deadline")
+        if deadline is None or self.serial or self.active(observation):
+            return None
+        if offer.get("hold_fee_usd", 0) or self.program["refund_terms"].get(offer["id"]) != 0:
+            return None
+        self.provisional = True
+        try:
+            plan = super().purchase_plan(observation, offer)
+        finally:
+            self.provisional = False
+        if plan and plan["commit_at"] <= deadline:
+            return plan
+        return None
+
+    def first_ticket(self, observation, cheapest):
+        """Leave room for a later replacement when a first booking must precede handoff."""
+        deadline = observation.get("booking_deadline")
+        if (deadline is None or cheapest["commit_at"] > deadline or
+                observation["handoff_minute"] <= deadline or self.facts["forecasts"]):
+            return cheapest
+        offers = self.candidates(observation)
+        # Spending more now can preclude a paid backup hold before cancellation.
+        if any(offer.get("hold_fee_usd", 0) for offer in offers):
+            return cheapest
+        original = cheapest["option"]
+        terms = self.program["refund_terms"]
+        fee = terms.get(original["id"])
+        if type(fee) not in (int, float) or not 0 < fee <= original["price"]:
+            return cheapest
+        best = cheapest
+        rank = (fee, cheapest["expense"], original["arrival_minute"])
+        for offer in offers:
+            retained = terms.get(offer["id"])
+            if (offer["mode"] != original["mode"] or offer["arrival_minute"] > original["arrival_minute"] or
+                    type(retained) not in (int, float) or not 0 <= retained < fee or retained > offer["price"]):
+                continue
+            alternative = self.purchase_plan(observation, offer)
+            if not alternative or alternative["commit_at"] > deadline:
+                continue
+            key = (retained, alternative["expense"], offer["arrival_minute"])
+            if key < rank:
+                best, rank = alternative, key
+        return best
 
     def choose_plan(self, observation, booking):
-        if booking and booking["id"] in self.pending_refunds and self.keep_valid(observation, booking):
-            preferred = self.facts["preferred"]
-            contextual_deadline = arrival_depends_on_recovery(self.program["arrival_deadline"])
-            if booking["mode"] == preferred or not any(
-                    candidate["mode"] == preferred and candidate["id"] != booking["option_id"]
-                    and (contextual_deadline or self.physically_usable(candidate, self.context(observation, candidate)))
-                    for candidate in self.candidates(observation)):
-                return None
-        return super().choose_plan(observation, booking)
+        self.provisional_id = None
+        plan = super().choose_plan(observation, booking)
+        if plan and not booking:
+            return self.first_ticket(observation, plan)
+        if booking or observation.get("booking_deadline") is None:
+            return plan
+        plans = [p for offer in self.candidates(observation)
+                 if (p := self.provisional_plan(observation, offer))]
+        if plans:
+            # Preserve the earliest door-to-door arrival among reversible options.
+            def rank(p):
+                context = self.context(observation, p["option"], at=p["commit_at"])
+                return context["candidate"]["meeting_arrival"], p["expense"]
+            selected = min(plans, key=rank)
+            self.provisional_id = selected["option"]["id"]
+            return selected
+        return None
 
-    def purchase_plan(self, observation, candidate, booking=None, *, weather=None, at=None, assume_hold=False):
-        if booking and (archived := self.pending_refunds.get(booking["id"])):
-            # Static arrival rules provide a safe necessary condition before interpreting a refund.
-            if not arrival_depends_on_recovery(self.program["arrival_deadline"]):
-                context = self.context(observation, candidate, at=at, weather=weather)
-                if not self.physically_usable(candidate, context):
-                    return None
-            ticket, source = archived
-            identifier = booking["id"]
-            if not any(depends_on_refund_amount(self.program[key])
-                       for key in ("budget_limit", "arrival_deadline")):
-                # A full refund minimizes net spend; this trial cannot take any action.
-                previous = self.booked_programs[identifier]
-                self.booked_programs[identifier] = 0
-                try:
-                    feasible = super().purchase_plan(observation, candidate, booking,
-                                                     weather=weather, at=at, assume_hold=assume_hold)
-                finally:
-                    self.booked_programs[identifier] = previous
-                if feasible is None:
-                    return None
-            try:
-                self.booked_programs[identifier] = self.compile_refund(ticket, source)
-            except ValueError:
-                self.trace.append(dict(kind="purchased_fare_invalid", option_id=ticket["id"]))
-                self.booked_programs[identifier] = None
-            else:
-                self.booked_evidence[identifier]["interpreted_version_matches"] = True
-            del self.pending_refunds[identifier]
-        plan = super().purchase_plan(observation, candidate, booking, weather=weather, at=at,
-                                      assume_hold=assume_hold)
-        if (plan is None and booking and self.forecast_trial == booking["id"] and not self.refund_obstacle
-                and weather is not None and at is not None):
-            identifier = booking["id"]
-            original = self.booked_programs[identifier]
-            self.booked_programs[identifier] = 0
-            try:
-                optimistic = super().purchase_plan(observation, candidate, booking, weather=weather, at=at,
-                                                    assume_hold=assume_hold)
-            finally:
-                self.booked_programs[identifier] = original
-            self.refund_obstacle = optimistic is not None
+    def purchase_plan(self, observation, candidate, booking=None, **kwargs):
+        plan = super().purchase_plan(observation, candidate, booking, **kwargs)
+        if (not plan and not booking and not kwargs
+                and candidate["id"] == getattr(self, "provisional_id", None)):
+            return self.provisional_plan(observation, candidate)
         return plan
 
 
-def solve(world, api, config, route_fn):
-    if config["architecture"] != "hybrid_single" or not world.observe().get("operational_sources"):
-        return supplied_agent(world, api, config, route_fn)
+def run_deadline_controller(world, api, config, route_fn):
+    """Keep interpretation, observed memory and tool effects inspectable."""
+    traces, memory, seen_versions = [], {}, {}
 
-    traces = []
-    previous_packet = None
+    def interpret(payload):
+        observation = payload["observation"]
+        domains = list(dict.fromkeys(route_fn(observation, copy.deepcopy(memory))))
+        if any(domain not in ("traveler", "transport", "hotel") for domain in domains):
+            raise ValueError("Route to traveler, transport, or hotel.")
+        if payload.get("previous") is None:
+            domains = ["traveler", "transport", "hotel"]
+        # An authoritative source amendment needs its scope reconsidered even
+        # when a notice uses a word absent from a custom keyword router.
+        scopes = role_source_ids(payload)
+        for source in payload["documents"]:
+            if seen_versions.get(source["id"]) != source["version"]:
+                for domain, identifiers in scopes.items():
+                    if source["id"] in identifiers and domain not in domains:
+                        domains.append(domain)
+        # New inventory can share an unchanged fare source. Its refund mapping
+        # still needs transport interpretation, even without a source revision.
+        previous_refunds = (payload.get("previous") or {}).get("refund_terms", {})
+        if (set(previous_refunds) != {offer["id"] for offer in payload["offers"]}
+                and "transport" not in domains):
+            domains.append("transport")
+        result = compile_contract(payload, api, config, domains, traces)
+        seen_versions.update({source["id"]: source["version"] for source in payload["documents"]})
+        memory.update(investigated=True, revision=observation["revision"],
+                      investigated_at=observation["virtual_minute"])
+        return result
 
-    def interpret(settings, instructions, payload, schema, label):
-        nonlocal previous_packet
-        if payload["previous"] is None:
-            instructions += (
-                "\nBefore encoding refund_groups, resolve each offer's linked fare source and version "
-                "against that offer's carrier, mode and any other clause qualifiers. "
-                "Apply the most specific matching clause even when the offer's base change policy "
-                "or cancellation fee conflicts with the source. The expression is dollars retained: "
-                "a full refund retains 0, a partial refund retains the unreturned amount, and a "
-                "prohibition on cancelling returns null. Keep conditions in the expression so their "
-                "eligibility can be evaluated at cancellation. The holds pool already contains only "
-                "live holds at action completion. For a rule requiring a live hold, filter the holds pool "
-                "by the stated qualifications. Never add an expired-hold condition for a live hold. "
-                "Use base terms only for situations "
-                "the linked source leaves uncovered. Group offers only after resolving their terms."
-            )
-        try:
-            response = weather_delta(api, settings, payload, previous_packet, schema, label,
-                                     defer_fares=controller.defer_fares)
-        except json.JSONDecodeError:
-            try:
-                response = weather_delta(api, settings, payload, previous_packet, schema,
-                                         dict(label, attempt="weather_json_retry"), effort=settings["effort"],
-                                         defer_fares=controller.defer_fares)
-            except json.JSONDecodeError:
-                response = None
-        if response is None and controller.defer_fares:
-            response = interpret_amendment(api, settings, payload, previous_packet, schema, label,
-                                           defer_fares=True, compact_delta=True)
-        if response is None:
-            response = interpret_amendment(api, settings, payload, previous_packet, schema, label,
-                                           defer_fares=controller.defer_fares)
-        previous_packet = payload
-        if response is None and payload["previous"] is None:
-            try:
-                defer_fares = not any(doc["id"] == "weather-forecast" for doc in payload["documents"])
-                simple = defer_fares and simple_literal_authorities(payload)
-                response = cited_infix_initial(api, settings, payload, schema, label, defer=defer_fares, simple=simple)
-                if defer_fares:
-                    response = review_unanchored_transfer(api, settings, payload, response, label)
-                response = review_planning_rules(api, settings, payload, response, controller, label,
-                                                 verify_literals=simple)
-                controller.defer_fares = defer_fares
-            except ValueError:
-                try:
-                    response = compact_initial(api, settings, INITIAL_INSTRUCTIONS, payload, schema, label)
-                except ValueError:
-                    response = None
-        if response is None:
-            controller.defer_fares = False
-            response = interpret_with_consent_references(api, settings, instructions, payload, schema, label)
-        try:
-            normalize_response(response, payload["offers"])
-        except ValueError as error:
-            instructions += (
-                f"\nThe previous compilation failed contract validation: {error}. "
-                "Recompile from the observed sources and check the complete response against the schema."
-            )
-            return interpret_with_consent_references(
-                api, settings, instructions, payload, schema, dict(label, attempt="validation_retry"),
-            )
-        return response
-
-    gateway = SimpleNamespace(json=interpret)
-    controller = DeferredRefundController(
-        world, lambda payload: compile_contract(payload, gateway, config, (), traces), traces,
-        compile_refund=lambda ticket, source, **kwargs: compile_purchased_refund(
-            api, config["model_settings"], ticket, source, **kwargs),
-        refresh_context=config["refresh_context"], max_decisions=config["max_decisions"],
-        prepare=config.get("forecast_strategy", "precaution") != "cheapest",
-    )
+    controller = BookingDeadlineController(world, interpret, traces, refresh_context=config["refresh_context"],
+                            max_decisions=config["max_decisions"],
+                            prepare=config.get("forecast_strategy", "precaution") != "cheapest")
     controller.run()
-    return dict(traces=traces, working_memory=dict(documents=controller.documents,
-        compiled=controller.program, purchased_refund_terms=controller.booked_programs,
-        purchased_refund_evidence=controller.booked_evidence),
-        context=dict(architecture=config["architecture"],
-                     source_versions={name: source["version"] for name, source in controller.documents.items()}))
+    memory.update(documents=copy.deepcopy(controller.documents), compiled=copy.deepcopy(controller.program),
+                  purchased_refund_terms=copy.deepcopy(controller.booked_programs),
+                  purchased_refund_evidence=copy.deepcopy(controller.booked_evidence))
+    return dict(traces=traces, working_memory=memory,
+                context=dict(architecture=config["architecture"], source_versions=seen_versions))
+
+
+class StartupReservations:
+    """Protect free, expiring inventory during the first source-reading batch."""
+    def __init__(self, world):
+        self.world = world
+        self.first_search = True
+        self.offers = []
+        self.reservations = []
+
+    def __getattr__(self, name):
+        return getattr(self.world, name)
+
+    def batch(self, actions):
+        offers, self.offers = self.offers, []
+        holds = []
+        if offers and all(action["tool"] == "read" for action in actions):
+            slots = 3  # Published parallel tool slots per episode.
+            rounds = (len(actions) + slots - 1) // slots
+            hold_time = FP_TOOL_DURATIONS["hold"]
+            after_reading = self.world.now + rounds * FP_TOOL_DURATIONS["read"] + hold_time
+            for offer in sorted(offers, key=lambda row: row["expires_at"]):
+                completion = self.world.now + (len(holds) // slots + 1) * hold_time
+                if (offer.get("hold_fee_usd", 0) == 0
+                        and completion < offer["expires_at"] <= after_reading):
+                    holds.append({"tool": "hold", "arguments": {"id": offer["id"]}})
+        rows = self.world.batch(holds + actions)
+        self.reservations.extend(rows[:len(holds)])
+        outputs = rows[len(holds):]
+        if self.first_search:
+            for row in outputs:
+                if row["tool"] == "search" and row["result"].get("ok"):
+                    self.offers = row["result"]["options"]
+                    self.first_search = False
+                    break
+        return outputs
+
+
+def solve(world, api, config, route_fn):
+    """Retain the supplied agent, or implement your own observed-information loop.
+
+    The delegate already owns episode-local document, trip-state, routing and
+    search caches. Replace this body for a custom memory format or update policy;
+    keep helper functions/classes in this file and initialize memory inside solve.
+    Return serializable traces, working_memory and context for inspection. Memory
+    content is not a separate scoring criterion; actual outcomes are evaluated.
+    """
+    observed_world = StartupReservations(world)
+    agent = supplied_agent
+    if config["architecture"] in ("hybrid_single", "hybrid_multi") and world.observe().get("operational_sources"):
+        agent = run_deadline_controller
+    result = agent(observed_world, ContractReader(api) if api is not None else None, config, route_fn)
+    if observed_world.reservations:
+        result["traces"].append(dict(kind="startup_reservations", rows=observed_world.reservations))
+    return result
