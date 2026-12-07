@@ -9,6 +9,7 @@ from framework.contract_interpreter import INSTRUCTIONS as CONTRACT_INSTRUCTIONS
 from framework.operational_expressions import validate_expression
 from copy import deepcopy
 import json
+import os
 import re
 from types import SimpleNamespace
 
@@ -935,7 +936,276 @@ def _reduce(form, v):
     return v
 
 
-def build(text):
+
+
+# ---- X1: rule-list form for contracts no single fixed form fits ----
+RULE_FORM = True
+
+ALIASES = {"mode": "candidate.mode", "carrier": "candidate.carrier", "fare": "candidate.price", "price": "candidate.price",
+           "arrival": "candidate.meeting_arrival", "now": "state.now", "minute": "state.now", "hotelfee": "state.hotel_fee",
+           "fees": "state.retained_fees", "refunds": "state.total_refunds", "spend": "state.net_spend"}
+ITEM_ALIASES = {"mode": "item.mode", "carrier": "item.carrier", "fare": "item.price", "price": "item.price",
+                "arrival": "item.meeting_arrival", "stepfree": "item.step_free", "exposed": "item.weather_exposed"}
+XOPS = {"=": "eq", "==": "eq", "!=": "ne", "<=": "le", ">=": "ge", "<": "lt", ">": "gt"}
+OPSYM = {"eq": "=", "ne": "!=", "le": "<=", "ge": ">=", "lt": "<", "gt": ">"}
+FLIP = {"eq": "ne", "ne": "eq", "le": "gt", "gt": "le", "ge": "lt", "lt": "ge"}
+MIRROR = {"eq": "eq", "ne": "ne", "le": "ge", "ge": "le", "lt": "gt", "gt": "lt"}
+ATOM = re.compile(r"^(?P<lhs>[A-Za-z_][A-Za-z_.]*(?:\[[a-z]+\])?)\s*(?P<op>!=|==|<=|>=|=|<|>)\s*(?P<rhs>.+)$")
+
+
+class RuleError(ValueError):
+    pass
+
+
+def _value(text):
+    text = str(text).strip().strip("`'\"").rstrip(".")
+    text = re.sub(r"^(?:USD|\$)\s*", "", text, flags=re.I).strip()
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if match:
+        return int(match[1]) * 60 + int(match[2])
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    if text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    return text.lower() if text.lower() in MODES else text
+
+
+def _lhs(name, pool="candidate"):
+    name = name.strip()
+    match = re.fullmatch(r"delay\[(flight|train|coach)\]", name, re.I)
+    if match:
+        return {"var": "state.weather." + match[1].lower()}
+    low = name.lower()
+    table = ITEM_ALIASES if pool == "item" else ALIASES
+    if low in table:
+        return {"var": table[low]}
+    if pool == "item" and low in ("option_id", "id", "status", "change_policy"):
+        return {"var": "item." + low}
+    if "." in name and name.partition(".")[0] in ("state", "candidate", "booking", "item"):
+        return {"var": name}
+    raise RuleError("unknown field %r" % name)
+
+
+def _compare(op, left, right):
+    return {"op": XOPS[op], "left": left, "right": right}
+
+
+def _atom(text):
+    text = text.strip()
+    if not text:
+        raise RuleError("empty condition")
+    low = text.lower()
+    if low.startswith("not "):
+        return {"op": "not", "arg": _atom(text[4:])}
+    if low in ("stepfree", "step-free", "step_free"):
+        return {"op": "eq", "left": {"var": "candidate.step_free"}, "right": True}
+    if low in ("exposed", "weather_exposed"):
+        return {"op": "eq", "left": {"var": "booking.weather_exposed"}, "right": True}
+    hold = re.fullmatch(r"(hold|offer)s?(?:\((.*)\))?", text, re.I | re.S)
+    if hold:
+        pool = "holds" if hold[1].lower() == "hold" else "offers"
+        where = []
+        for part in re.split(r"\s*(?:,|\band\b)\s*", hold[2] or "", flags=re.I):
+            part = part.strip()
+            if not part:
+                continue
+            if part.lower() in ("other", "different"):
+                where.append({"op": "ne", "left": {"var": "item.option_id"}, "right": {"var": "booking.option_id"}})
+                continue
+            flag = re.fullmatch(r"(not\s+)?(stepfree|exposed)", part, re.I)
+            if flag:
+                where.append({"op": "eq", "left": {"var": ITEM_ALIASES[flag[2].lower()]}, "right": not flag[1]})
+                continue
+            match = ATOM.match(part)
+            if not match:
+                raise RuleError("bad hold filter %r" % part)
+            where.append(_compare(match["op"], _lhs(match["lhs"], "item"), _value(match["rhs"])))
+        if not where:
+            where = [{"op": "eq", "left": True, "right": True}]
+        return {"op": "exists", "pool": pool, "where": where[0] if len(where) == 1 else {"op": "and", "args": where}}
+    match = ATOM.match(text)
+    if not match:
+        raise RuleError("unreadable condition %r" % text[:50])
+    return _compare(match["op"], _lhs(match["lhs"]), _value(match["rhs"]))
+
+
+def _split(text, word):
+    """Split on a standalone AND/OR outside parentheses."""
+    parts, depth, current = [], 0, ""
+    for token in re.split(r"(\s+)", text.strip()):
+        depth += token.count("(") - token.count(")")
+        if depth == 0 and token.upper() == word:
+            parts.append(current.strip())
+            current = ""
+        else:
+            current += token
+    parts.append(current.strip())
+    return [part for part in parts if part]
+
+
+def _condition(text):
+    ors = []
+    for part in _split(text, "OR"):
+        ands = [_atom(piece) for piece in _split(part, "AND")]
+        ors.append(ands[0] if len(ands) == 1 else {"op": "and", "args": ands})
+    return ors[0] if len(ors) == 1 else {"op": "or", "args": ors}
+
+
+def _leaf(text, refund):
+    text = text.strip().strip("`")
+    if refund and re.fullmatch(r"(?:forbidden|none|null|no refund)", text, re.I):
+        return None
+    value = _value(text)
+    if type(value) not in (int, float):
+        raise RuleError("rule value must be a number or clock, got %r" % text[:30])
+    return value
+
+
+def compile_rules(text, refund=False):
+    """'235 IF ... | 165 IF ... | ELSE 175' -> executable expression."""
+    pieces = [piece.strip() for piece in (text.split("|") if "|" in text else re.split(r"\s*;\s*", text)) if piece.strip()]
+    if not pieces:
+        raise RuleError("no rules")
+    last = pieces[-1]
+    # tolerate '145 ELSE 145', '155 ELSE', '165 IF ELSE': the else value is the number after ELSE, or the one before it
+    slip = re.match(r"^(?P<before>.*?)\s*(?:\bif\s+)?\belse\b[:\s]*(?P<after>.*)$", last, re.I | re.S)
+    if slip and slip["before"].strip() and not re.search(r"\bif\b", slip["before"], re.I):
+        last = "ELSE " + (slip["after"].strip() or slip["before"].strip())
+    complement = re.match(r"^(?P<value>.+?)\s+if\s+not\s+(?P<atom>.+)$", last, re.I | re.S)
+    if complement and any(re.search(r"\bif\s+" + re.escape(complement["atom"].strip()) + r"\s*$", piece, re.I)
+                          for piece in pieces[:-1]):
+        last = "ELSE " + complement["value"].strip()  # 'a IF x | b IF NOT x' is exhaustive: b is the else value
+    pieces[-1] = last
+    final = re.match(r"^else\b[:\s]*(.+)$", pieces[-1], re.I | re.S)
+    if not final and not re.search(r"\bif\b", pieces[-1], re.I):
+        final = re.match(r"^(.+)$", pieces[-1], re.S)  # a bare last value means ELSE
+    if not final:
+        raise RuleError("the last rule must be ELSE <value>")
+    expr = _leaf(final[1], refund)
+    for piece in reversed(pieces[:-1]):
+        match = re.match(r"^(.+?)\s+if\s+(.+)$", piece, re.I | re.S)
+        if not match:
+            raise RuleError("rule %r needs 'value IF condition'" % piece[:40])
+        expr = {"op": "if", "when": _condition(match[2]), "then": _leaf(match[1], refund), "else": expr}
+    return expr
+
+
+# ---- inverse (tests) -------------------------------------------------------------------------------------------------
+def _name(var):
+    for alias, target in ALIASES.items():
+        if target == var and alias not in ("price", "minute"):
+            return alias
+    match = re.fullmatch(r"state\.weather\.(flight|train|coach)", var)
+    if match:
+        return "delay[%s]" % match[1]
+    return var
+
+
+def _item_name(var):
+    for alias, target in ITEM_ALIASES.items():
+        if target == var and alias != "price":
+            return alias
+    raise RuleError("unsupported item field " + var)
+
+
+def _lit(value):
+    if isinstance(value, bool) or value is None:
+        raise RuleError("literal")
+    return str(value)
+
+
+def _atom_text(node, pool="candidate"):
+    """Compare node -> atom text (may be negated form)."""
+    if isinstance(node, dict) and set(node) == {"var"}:
+        if node["var"] == "candidate.step_free":
+            return "stepfree"
+        if node["var"] == "booking.weather_exposed":
+            return "exposed"
+        raise RuleError("bare var")
+    if not isinstance(node, dict) or node.get("op") not in OPSYM:
+        raise RuleError("unsupported condition node %r" % (node if not isinstance(node, dict) else node.get("op")))
+    op, left, right = node["op"], node["left"], node["right"]
+    if isinstance(left, dict) and "var" not in left or not isinstance(left, dict):
+        if isinstance(right, dict) and "var" in right:
+            left, right, op = right, left, MIRROR[op]
+    if not (isinstance(left, dict) and set(left) == {"var"}):
+        raise RuleError("comparison without variable")
+    var = left["var"]
+    if isinstance(right, dict):
+        if var == "item.option_id" and op == "ne" and right == {"var": "booking.option_id"}:
+            return "other"
+        raise RuleError("variable on both sides")
+    if right is True or right is False:
+        if pool == "item" and var in ("item.step_free", "item.weather_exposed") and op in ("eq", "ne"):
+            word = "stepfree" if var == "item.step_free" else "exposed"
+            return word if (right is True) == (op == "eq") else "NOT " + word
+        if var == "candidate.step_free" and op in ("eq", "ne"):
+            return "stepfree" if (right is True) == (op == "eq") else "NOT stepfree"
+        if var == "booking.weather_exposed" and op in ("eq", "ne"):
+            return "exposed" if (right is True) == (op == "eq") else "NOT exposed"
+        raise RuleError("boolean compare")
+    if not isinstance(right, (int, float, str)):
+        raise RuleError("odd literal")
+    name = _item_name(var) if pool == "item" else _name(var)
+    return "%s%s%s" % (name, OPSYM[op], right)
+
+
+def _dnf(node):
+    """Condition node -> list of conjunctions (each a list of atom texts)."""
+    if isinstance(node, dict) and node.get("op") == "and":
+        out = [[]]
+        for arg in node["args"]:
+            out = [left + right for left in out for right in _dnf(arg)]
+        return out
+    if isinstance(node, dict) and node.get("op") == "or":
+        return [conj for arg in node["args"] for conj in _dnf(arg)]
+    if isinstance(node, dict) and node.get("op") == "not":
+        arg = node["arg"]
+        if isinstance(arg, dict) and arg.get("op") in FLIP:
+            return _dnf(dict(arg, op=FLIP[arg["op"]]))
+        if isinstance(arg, dict) and arg.get("op") == "exists":
+            inner = _dnf(arg)
+            return [["NOT " + inner[0][0]]]
+        return [["NOT " + _atom_text(arg)]]
+    if isinstance(node, dict) and node.get("op") == "exists":
+        word = "HOLD" if node["pool"] == "holds" else "OFFER"
+        where = node["where"]
+        parts = []
+        for piece in (where["args"] if isinstance(where, dict) and where.get("op") == "and" else [where]):
+            if piece == {"op": "eq", "left": True, "right": True}:
+                continue
+            parts.append(_atom_text(piece, "item"))
+        return [["%s(%s)" % (word, ", ".join(parts)) if parts else word]]
+    return [[_atom_text(node)]]
+
+
+def _flatten(expr):
+    """expression -> ([(conjunction, value)], else_value)."""
+    if isinstance(expr, dict) and expr.get("op") == "if":
+        inner, inner_else = _flatten(expr["then"])
+        rules = []
+        for guard in _dnf(expr["when"]):
+            rules += [(guard + conj, value) for conj, value in inner]
+            rules.append((guard, inner_else))
+        rest, rest_else = _flatten(expr["else"])
+        return rules + rest, rest_else
+    if expr is None or isinstance(expr, (int, float)) and not isinstance(expr, bool):
+        return [], expr
+    raise RuleError("unsupported value")
+
+
+def to_rules(expr):
+    rules, last = _flatten(expr)
+    show = lambda v: "FORBIDDEN" if v is None else str(v)
+    parts = ["%s IF %s" % (show(value), " AND ".join(conj)) for conj, value in rules]
+    parts.append("ELSE " + show(last))
+    return "X1 | " + " | ".join(parts)
+
+
+
+def build(text, refund=False):
     """'B2 | flight | 30 | 210 | 165' -> executable expression (None for a forbidden cancellation)."""
     text = str(text).strip().strip("`")
     match = re.match(r"\s*([A-Za-z]\d+)\b[\s|:(,;]*(.*?)\)?\s*$", text, re.S)
@@ -944,6 +1214,14 @@ def build(text):
     form, rest = match[1].upper(), match[2]
     if form == "R0":
         return None
+    if form == "X1" and RULE_FORM:
+        try:
+            expr = compile_rules(rest, refund)
+            from framework.operational_expressions import validate_expression
+            validate_expression(expr, result_kind="refund" if refund else "number")
+            return expr
+        except (RuleError, ValueError) as error:
+            raise TypedError(str(error))
     if form not in FORM_SKELETONS:
         raise TypedError("unknown form %r" % form)
     names = FORMS[form][0].split(",")
@@ -982,6 +1260,12 @@ TYPED_INTRO = (
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
     "cancellation forbidden). Amendments change only what they state; keep every other condition. "
     "A stated arrival time is already the client deadline: never add the transfer minutes to it (the planner adds them to each ticket)."
+    " If no single form fits (three or more outcomes, a carrier rule, and/or conditions, or one condition inside another), write the "
+    "rule list X1: `X1 | value IF condition | value IF condition | ELSE value`. Rules are tried in order and the first whose "
+    "condition holds applies, so write a rule that the document says has priority over another BEFORE it (documents often list the weaker rule first and then say 'this rule has priority over the previous one'), and write a nested condition as one rule with AND. Values are numbers "
+    "or HH:MM (a refund may be FORBIDDEN). Conditions, joined by AND / OR: mode=train, carrier=Cedar, fare<=120, arrival<=10:45, "
+    "delay[flight]>=40, now<=22 (the minute the action completes), hotelfee>0, fees<=65, stepfree, exposed, NOT x, and "
+    "HOLD(arrival<=10:15, fare<=120, other) for a live hold (other = on a different ticket). Example: `X1 | 175 IF arrival<=10:00 | ELSE 155`. Every rule list ends with `ELSE value`. Use X1 for any key, instead of OTHER."
 )
 TYPED_TITLES = {"B": "budget_limit forms", "A": "arrival_deadline forms (arrival at the client, transfer included)",
                 "R": "refund term forms"}
@@ -1027,6 +1311,7 @@ def typed_schema(expression_keys, fact_keys, full):
     return strict_object(properties)
 
 
+COMPACT_FARES = True
 CHECK_CLOCKS = True
 _CLOCK = re.compile(r"(?<![\d:.])(\d{1,2})(?:[:.h](\d{2}))?\s*([ap])\.?m\b\.?|(?<![\d:.])(\d{1,2})[:h](\d{2})(?![\d])")
 
@@ -1059,11 +1344,43 @@ def unused_clocks(scoped, answer):
     match = re.match(r"\s*([A-Za-z]\d+)\b[\s|:(,;]*(.*?)\)?\s*$", answer.strip().strip("`"), re.S)
     if not match:
         return []
+    if match[1].upper() == "X1":
+        for token in re.findall(r"\d{1,2}:\d{2}|\d+", match[2]):
+            value = parse_value(token)
+            if isinstance(value, (int, float)):
+                values.add(int(value))
+        return ["%02d:%02d" % divmod(minute, 60) for minute in sorted(wanted - values)]
     for piece in (match[2].split("|") if "|" in match[2] else re.split(r"\s*[;,]\s*", match[2])):
         value = parse_value(piece)
         if isinstance(value, (int, float)):
             values.add(int(value))
     return ["%02d:%02d" % divmod(minute, 60) for minute in sorted(wanted - values)]
+
+
+def compact_fare_documents(scoped):
+    """Collapse per-ticket refund paragraphs that are word for word identical into one 'Tickets a, b, c: ...' line."""
+    documents = []
+    changed = False
+    for doc in scoped.get("documents", []):
+        text = doc.get("text", "") if isinstance(doc, dict) else ""
+        lines = text.split("\n")
+        groups, order, others = {}, [], []
+        for line in lines:
+            match = re.match(r"^Ticket (\S+): (.*)$", line)
+            if match:
+                if match[2] not in groups:
+                    groups[match[2]] = []
+                    order.append(match[2])
+                groups[match[2]].append(match[1].rstrip(":"))
+            else:
+                others.append(line)
+        if groups and len(order) < sum(len(ids) for ids in groups.values()):
+            rebuilt = others + ["%s %s: %s" % ("Tickets" if len(groups[body]) > 1 else "Ticket", ", ".join(groups[body]), body)
+                                for body in order]
+            doc = dict(doc, text="\n".join(rebuilt))
+            changed = True
+        documents.append(doc)
+    return dict(scoped, documents=documents) if changed else scoped
 
 
 def typed_response(api, settings, instructions, scoped, expression_keys, fact_keys, full, label):
@@ -1078,6 +1395,8 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
         observation = dict(scoped["observation"], notices=[notice for notice in scoped["observation"]["notices"]
                                                            if notice.get("kind") != "initial_request"])
         scoped = dict(scoped, observation=observation)
+    if COMPACT_FARES:
+        scoped = compact_fare_documents(scoped)
     reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys), scoped, schema,
                      label)
     if CHECK_CLOCKS and "arrival_deadline" in expression_keys:
@@ -1087,10 +1406,12 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                 hint = ("\n\nCHECK: the arrival document states these times, which your answer did not use: %s. Every deadline "
                         "the document states belongs in the form (a deadline that depends on both mode and fare has THREE deadlines "
                         "and is A3; A5 has only two). Answer again; only the amended parts may be dropped." % ", ".join(missing))
-                again = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
-                                 label)
+                source = (((scoped.get("observation") or {}).get("operational_sources") or {}).get("arrival_deadline") or {}).get("id")
+                narrow = dict(scoped, documents=[doc for doc in scoped.get("documents", []) if doc.get("id") == source], offers=[])
+                again = api.json(settings, typed_instructions(instructions, ["arrival_deadline"], []) + hint, narrow,
+                                 typed_schema(["arrival_deadline"], [], full), label)
                 if not unused_clocks(scoped, again.get("arrival_deadline")):
-                    reply = again
+                    reply = dict(reply, arrival_deadline=again["arrival_deadline"])
         except Exception:
             pass
     try:
@@ -1099,12 +1420,14 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
             if key in expression_keys:
                 result[key] = build(reply[key])
         if "refund_groups" in expression_keys:
-            result["refund_groups"] = [{"offer_ids": list(group["offer_ids"]), "retained": build(group["term"])}
+            result["refund_groups"] = [{"offer_ids": list(group["offer_ids"]), "retained": build(group["term"], True)}
                                        for group in reply["refund_groups"]]
         if "facts" in reply:
             result["facts"] = reply["facts"]
         return result
-    except (TypedError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+    except (TypedError, KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
+        if os.environ.get("TDBG"):
+            print("TYPED FAIL", label, repr(error)[:200], json.dumps(reply)[:400])
         return None
 
 
