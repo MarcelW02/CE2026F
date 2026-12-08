@@ -17,8 +17,9 @@ from types import SimpleNamespace
 # "medium" on full calls recovered team-contributed Basic cases (Diana's 66da34c) and
 # pairs with compact_full_request: smaller payloads, still enough reasoning on unseen wording.
 # None would keep config.EFFORT (low) on the first full call; repairs use REPAIR_CALL_EFFORT.
-FULL_CALL_EFFORT = "medium"
-REPAIR_CALL_EFFORT = "medium"
+FULL_CALL_EFFORT = None   # was "medium": a medium full call cost ~2.7x a low one (official efficiency 3.5/10)
+REPAIR_CALL_EFFORT = None
+SECOND_REPAIR_EFFORT = None  # was "medium" for the last validator repair
 
 # Expression-schema names almost unused in recorded outputs; pruning them shrinks the full-call schema.
 UNUSED_FIELDS = ("held_at", "confirmed_at", "status", "change_policy", "cancel_fee_usd", "available_from", ".id")
@@ -792,6 +793,13 @@ TRAVELER_WORDS = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*
                             r"profile|colleague|hotel|waiver|bulletin|transfer)\b", re.IGNORECASE)
 
 
+# The same without words that have their own topic (transfer, hotel, waiver, bulletin): an arrival notice that says
+# 'including the terminal transfer' no longer re-asks the traveler facts.
+TRAVELER_WORDS_NARROW = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*|carrier\w*|avoid\w*|approv\w*|consent|"
+                                   r"code|profile|colleague)\b", re.IGNORECASE)
+NARROW_UPDATE_ASKS = True
+
+
 def amendment_text(text):
     return AMENDMENT_BOILERPLATE.sub(" ", text)
 
@@ -992,8 +1000,9 @@ ALIASES = {"mode": "candidate.mode", "carrier": "candidate.carrier", "fare": "ca
            "arrival": "candidate.meeting_arrival", "now": "state.now", "minute": "state.now", "hotelfee": "state.hotel_fee",
            "fees": "state.retained_fees", "refunds": "state.total_refunds", "spend": "state.net_spend",
            "deposits": "state.uncredited_hold_deposits", "loss": "state.total_retained_loss", "holdfees": "state.retained_hold_fees",
-           "holdfee": "candidate.hold_fee_usd", "terminal": "candidate.arrival_minute", "cancelfee": "candidate.cancel_fee_usd"}
-ITEM_ALIASES = {"mode": "item.mode", "carrier": "item.carrier", "fare": "item.price", "price": "item.price", "terminal": "item.arrival_minute",
+           "holdfee": "candidate.hold_fee_usd", "terminal": "candidate.arrival_minute", "cancelfee": "candidate.cancel_fee_usd",
+           "booked": "candidate.confirmed_at", "confirmed": "candidate.confirmed_at", "held": "candidate.held_at"}
+ITEM_ALIASES = {"option": "item.option_id", "booked": "item.confirmed_at", "held": "item.held_at", "expires": "item.expires_at", "mode": "item.mode", "carrier": "item.carrier", "fare": "item.price", "price": "item.price", "terminal": "item.arrival_minute",
                 "arrival": "item.meeting_arrival", "stepfree": "item.step_free", "exposed": "item.weather_exposed"}
 XOPS = {"=": "eq", "==": "eq", "!=": "ne", "<=": "le", ">=": "ge", "<": "lt", ">": "gt"}
 OPSYM = {"eq": "=", "ne": "!=", "le": "<=", "ge": ">=", "lt": "<", "gt": ">"}
@@ -1025,7 +1034,8 @@ FIELD_ALIASES = {"fare": "price", "fees": "retained_fees", "refunds": "total_ref
                  "spend": "net_spend", "hotelfee": "hotel_fee", "arrival": "meeting_arrival", "stepfree": "step_free",
                  "loss": "total_retained_loss", "cancelfee": "cancel_fee_usd", "listedfee": "cancel_fee_usd", "minute": "now",
                  "exposed": "weather_exposed", "cancel_fee": "cancel_fee_usd", "hold_fee": "hold_fee_usd", "holdfee": "hold_fee_usd",
-                 "holdfees": "retained_hold_fees", "hold_fees": "retained_hold_fees", "terminal": "arrival_minute"}
+                 "holdfees": "retained_hold_fees", "hold_fees": "retained_hold_fees", "terminal": "arrival_minute",
+                 "option": "option_id", "booked": "confirmed_at", "confirmed": "confirmed_at", "held": "held_at"}
 
 
 def _norm_var(name):
@@ -1178,7 +1188,7 @@ REFUND_TERMS = {"price": "booking.price", "fare": "booking.price", "paid": "book
                 "cancelfee": "booking.cancel_fee_usd", "hotelfee": "state.hotel_fee", "refunds": "state.total_refunds",
                 "fees": "state.retained_fees", "deposits": "state.uncredited_hold_deposits", "spend": "state.net_spend",
                 "loss": "state.total_retained_loss", "holdfees": "state.retained_hold_fees", "holdfee": "booking.hold_fee_usd",
-                "terminal": "booking.arrival_minute"}
+                "terminal": "booking.arrival_minute", "booked": "booking.confirmed_at", "confirmed": "booking.confirmed_at", "held": "booking.held_at"}
 
 
 def _top_split(text, chars):
@@ -1229,6 +1239,9 @@ def _arith(text, cond=False):
         for sep, piece in zip(seps, pieces[1:]):
             node = {"op": "add" if sep == "+" else "sub", "args": [node, _arith(piece, cond)]}
         return node
+    dotted = text.strip("`'\" ").lower()
+    if re.fullmatch(r"(?:booking|state|candidate)\.[a-z_.]+", dotted):
+        return {"var": _norm_var(dotted)}
     plain = text.strip("`'\" ").replace("_", "").lower()
     plain = re.sub(r"^(?:usd|\$)\s*", "", plain)
     if re.fullmatch(r"delay\[(flight|train|coach)\]", plain):
@@ -1491,8 +1504,8 @@ TYPED_INTRO = (
     "A hold filter may compare with the cancelled ticket: HOLD(carrier != booking.carrier), HOLD(mode = booking.mode). "
     "A condition may compare formulas (fare - refunds >= 110, fees + deposits >= 40), and an amount may be the cheapest offered ticket: "
     "CHEAPEST(mode=train, arrival<=10:45; 150) = its fare, or 150 when none qualifies. "
-    "Ticket names: mode, carrier, fare, stepfree, exposed, arrival, terminal, cancelfee, holdfee. Account names: now, spend, hotelfee, fees, refunds, "
-    "deposits, holdfees, loss, delay[mode]. A pool test: HOLD(filters) for a live hold, OFFER(filters) for a ticket currently offered. "
+    "Ticket names: mode, carrier, fare, stepfree, exposed, arrival, terminal, cancelfee, holdfee, booked (the minute the ticket was confirmed), held (the minute its hold was placed). Account names: now, spend, hotelfee, fees, refunds, "
+    "deposits, holdfees, loss, delay[mode]. A purchase-time rule is a difference: `now - booked <= 6`. A refund result may be FORBIDDEN. A pool test: HOLD(filters) for a live hold, HOLD(option != booking.option, ...) for a hold on a different ticket, OFFER(filters) for a ticket currently offered. "
     "Any rule stated with these names, in any combination (AND/OR/NOT, nested, formulas), is written as X1 even when it looks unusual, e.g. "
     "`X1 | max(0, price-100) IF stepfree | ELSE 40`. Write OTHER for a refund ticket group only if its rule needs a quantity that is not in these lists; "
     "never replace a condition by a nearby one or drop it. The forms R2-R6 and R10 test only \"completes BY minute\" (now <= minute) and delay >= value: any other direction or comparison (at least / after / more than / less than a minute) is X1."
@@ -1516,8 +1529,40 @@ def typed_form_lines(prefix):
                      for form in FORMS if form[0] == prefix and not (prefix == "R" and form == "R0"))
 
 
+REFUND_ONLY_TEXT = (
+    "A refund that depends on whether any other ticket is held is R11. ",
+    "Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = cancellation forbidden). ",
+    " In a refund rule mode/carrier/fare/stepfree describe the ticket being cancelled, and an amount may be a formula: "
+    "min(40, price), max(0, price-100), 20+hotelfee, cancelfee (the ticket's own cancel fee), refunds, fees, spend, deposits. "
+    "A hold filter may compare with the cancelled ticket: HOLD(carrier != booking.carrier), HOLD(mode = booking.mode). ",
+    "A purchase-time rule is a difference: `now - booked <= 6`. A refund result may be FORBIDDEN. ",
+    "Write OTHER for a refund ticket group only if its rule needs a quantity that is not in these lists; "
+    "never replace a condition by a nearby one or drop it. ",
+    "The forms R2-R6 and R10 test only \"completes BY minute\" (now <= minute) and delay >= value: any other direction or "
+    "comparison (at least / after / more than / less than a minute) is X1.",
+)
+TRIM_TYPED_INTRO = True
+TYPED_EXTRA_DOCS = True  # an unfamiliar source document goes to the typed call instead of a full interpretation
+TYPED_NOTICE_ONLY = True  # an update notice without a changed source: typed call for the keys it names, not full
+TYPED_CONSENT = True     # several approval codes, an unfamiliar code format or a code in an update: typed call, not full  # facts-only requests skip the form language; non-refund requests skip refund-only sentences
+
+
+def typed_intro(expression_keys):
+    if not TRIM_TYPED_INTRO:
+        return TYPED_INTRO
+    if not expression_keys:
+        return ""
+    text = TYPED_INTRO
+    if "refund_groups" not in expression_keys:
+        for piece in REFUND_ONLY_TEXT:
+            text = text.replace(piece, " " if piece.startswith(" ") else "")
+    return text.strip()
+
+
 def typed_instructions(instructions, expression_keys, fact_keys):
-    parts = [TYPED_INTRO]
+    intro = typed_intro(expression_keys) or ("Return the requested facts from the current sources. Amendments change only "
+                                             "what they state; keep every other fact.")
+    parts = [intro]
     for prefix, key in (("B", "budget_limit"), ("A", "arrival_deadline"), ("R", "refund_groups")):
         if key in expression_keys:
             parts.append(TYPED_TITLES[prefix] + ":\n" + typed_form_lines(prefix))
@@ -1728,7 +1773,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
     fare_ids = {(offer.get("refund_contract_source") or {}).get("id") for offer in offers}
     known_ids = {budget_id, arrival_id, "traveler-profile", "transport-guide", "hotel-terms", "hotel-bulletin",
                  "weather-forecast"} | fare_ids
-    if not offers or None in fare_ids or not set(documents) <= known_ids:
+    extra_ids = set(documents) - known_ids
+    if not offers or None in fare_ids or (extra_ids and not TYPED_EXTRA_DOCS):
         return None
     asks, refunds = set(), {}
     contract = {}
@@ -1737,10 +1783,13 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
         if len(notices) != 1 or notices[0]["kind"] != "initial_request":
             return None
         tokens = set(re.findall(CONSENT_TOKEN, notices[0]["text"]))
-        if len(tokens) != 1:
+        if len(tokens) != 1 and not TYPED_CONSENT:
             return None
         facts, asks = read_local_facts(notices[0]["text"], documents, {offer["carrier"] for offer in offers if offer.get("carrier")})
-        facts["consent"] = tokens.pop()
+        if len(tokens) == 1:
+            facts["consent"] = tokens.pop()
+        else:
+            asks.add("consent")  # several codes or an unfamiliar format: the typed call names the applicable one
         for key, source_id, reader in (("budget_limit", budget_id, read_spending_limit),
                                        ("arrival_deadline", arrival_id, read_arrival)):
             value = reader(documents[source_id]["text"]) if source_id in documents else None
@@ -1753,23 +1802,34 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             return None
         old_notices = previous_packet["observation"]["notices"]
         new = notices[len(old_notices):]
-        if notices[:len(old_notices)] != old_notices or any(
-                notice["kind"] not in UPDATE_KINDS or re.search(CONSENT_TOKEN, notice["text"]) for notice in new):
+        if notices[:len(old_notices)] != old_notices or any(notice["kind"] not in UPDATE_KINDS for notice in new):
             return None
+        if any(re.search(CONSENT_TOKEN, notice["text"]) for notice in new):
+            if not TYPED_CONSENT:
+                return None
+            asks.add("consent")
         old_documents = {source["id"]: source for source in previous_packet["documents"]}
         changed = {source_id for source_id in set(documents) | set(old_documents)
                    if documents.get(source_id) != old_documents.get(source_id)}
         old_sources = previous_packet["observation"]["operational_sources"]
         if changed - known_ids:
-            return None
+            if not TYPED_EXTRA_DOCS:
+                return None
+            asks.update(("budget_limit", "arrival_deadline", *TRAVELER_FACTS))
         updates = " ".join(notice["text"] for notice in new if notice["kind"] == "user_update")
         updates = re.sub(r"\s*Only the terms named in this update change\.?", "", updates, flags=re.IGNORECASE).strip()
         if updates:
             if not changed:
-                return None
+                if not TYPED_NOTICE_ONLY:
+                    return None
+                # the notice itself carries the change: ask what it names (typed, with the notices in scope)
+                asks.update(key for key, pattern in NOTICE_TOPICS if re.search(pattern, updates, re.IGNORECASE))
+                asks.update(TRAVELER_FACTS)
             carriers = {offer["carrier"] for offer in offers if offer.get("carrier")}
             names_carrier = any(re.search(r"\b%s\b" % re.escape(name), updates, re.IGNORECASE) for name in carriers)
-            if TRAVELER_WORDS.search(updates) or TRAVELER_CHANGE.search(updates) or names_carrier or "traveler-profile" in changed:
+            contract_ids = {budget_id, arrival_id} | fare_ids
+            traveler_words = TRAVELER_WORDS_NARROW if NARROW_UPDATE_ASKS else TRAVELER_WORDS
+            if traveler_words.search(updates) or TRAVELER_CHANGE.search(updates) or names_carrier or "traveler-profile" in changed:
                 named = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), updates)]
                 refused = {m.group(1) or m.group(2) for m in NEGATED_CARRIER.finditer(updates)}
                 if (names_carrier and named and set(named) == refused and "traveler-profile" not in changed
@@ -1779,7 +1839,10 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                 else:
                     asks.update(TRAVELER_FACTS)
             asks.update(key for key, pattern in NOTICE_TOPICS if re.search(pattern, updates, re.IGNORECASE))
-            if not asks and not local_exclusions:
+            if (NARROW_UPDATE_ASKS and "transfer" in asks and "transport-guide" not in changed
+                    and not re.search(r"transfer[^.]*\d|\d[^.]*transfer", updates, re.IGNORECASE)):
+                asks.discard("transfer")  # 'including the transfer' restates the rule; a new transfer time has digits
+            if not asks and not local_exclusions and not (NARROW_UPDATE_ASKS and changed & contract_ids):
                 asks.update(TRAVELER_FACTS)  # an update no known topic explains may still change who or what may be booked
         if any(notice["kind"] != "user_update" for notice in new) or "weather-forecast" in changed:
             asks.update(WEATHER_FACTS)
@@ -1787,7 +1850,11 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             if source_id in changed or sources[key] != old_sources.get(key):
                 asks.add(key)
             contract[key] = previous[key]
-            if key in asks and source_id in documents and (value := tolerant_amendment(key, documents[source_id]["text"])) is not None:
+            if (NARROW_UPDATE_ASKS and key in asks and changed and source_id not in changed
+                    and sources[key] == old_sources.get(key)):
+                asks.discard(key)  # the notice names this term, but its source is unchanged: the previous reading stands
+            if (key in asks and source_id in documents and source_id in changed
+                    and (value := tolerant_amendment(key, documents[source_id]["text"])) is not None):
                 contract[key] = value
                 asks.discard(key)
         if "traveler-profile" in changed:
@@ -1816,7 +1883,10 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
     pending_ids = [identifier for identifiers in pending.values() for identifier in identifiers]
     expression_keys = [key for key in ("budget_limit", "arrival_deadline") if key in asks]
     expression_keys += ["refund_groups"] if pending_ids else []
-    fact_keys = [key for key in FACT_ORDER if key in asks]
+    if extra_ids and previous is None:
+        asks.update(("budget_limit", "arrival_deadline", *TRAVELER_FACTS))  # an unfamiliar document may qualify any of them
+        expression_keys = [key for key in ("budget_limit", "arrival_deadline")] + (["refund_groups"] if pending_ids else [])
+    fact_keys = (["consent"] if "consent" in asks else []) + [key for key in FACT_ORDER if key in asks]
 
     if expression_keys or fact_keys:
         def scope(keys, ids, fkeys):
@@ -1834,6 +1904,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                 wanted |= {"hotel-terms", "hotel-bulletin"}
             if set(fkeys) & set(WEATHER_FACTS):
                 wanted.add("weather-forecast")
+            if extra_ids and (keys or fkeys):
+                wanted |= extra_ids  # unfamiliar documents go with every scoped request
             keep = set(ids)
             sub = {source_id: [i for i in identifiers if i in keep] for source_id, identifiers in pending.items()}
             sub = {source_id: identifiers for source_id, identifiers in sub.items() if identifiers}
@@ -2095,7 +2167,7 @@ def solve(world, api, config, route_fn):
                 if ((error := expression_problem(result, offers))
                         and expression_problem(deduplicated_groups(result, offers), offers)):
                     # A second, last repair with more reasoning room to restructure, e.g. an over-deep expression.
-                    stronger = dict(settings, effort="medium") if settings.get("effort") == "low" else settings
+                    stronger = dict(settings, effort=SECOND_REPAIR_EFFORT) if SECOND_REPAIR_EFFORT else settings
                     result = full_interpretation(stronger, instructions + LIMITS_NOTE.format(error=error), payload, schema,
                                                  dict(label, attempt="limits_repair_2"))
                 if expression_problem(result, offers) and not expression_problem(deduplicated_groups(result, offers), offers):
@@ -2139,6 +2211,7 @@ SEVERE_DELAY = 240
 CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the claim rides with the confirmation, not the hold
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
+FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
 
 
 class LateSalesController(_Controller):
@@ -2171,11 +2244,64 @@ class LateSalesController(_Controller):
             # current reading first; the re-read follows right after and can still lead to a rebooking.
             self.trace.append(dict(kind="first_service_rush", at=self.world.now))
             return None
+        if not initial and FAST_RECOVERY:
+            try:
+                self.fast_recovery()
+            except Exception:
+                pass
         result = super().refresh(initial)
         if self.program is not None:
             self.restore_verbatim_consent()
             self.use_untried_consent()  # a re-interpretation may repeat an approval code already refused
         return result
+
+    def fast_recovery(self):
+        """An operating notice reports a delay and our live backup hold would expire during the usual sequence
+        refresh (2) -> cancel (2) -> confirm (2). Cancel the delayed booking in the same batch as the search and source
+        read, so the backup is confirmed two minutes earlier. Only when the booking, whose arrival the world has already
+        moved by the realized delay, now misses the arrival, and the held backup is a valid affordable replacement
+        (under the delay read from the booking or the notice; without a known delay, also under no delay at all)."""
+        observation = self.world.observe()
+        booking = self.active(observation)
+        if booking is None or self.program is None:
+            return
+        now = observation["virtual_minute"]
+        notices = [n for n in observation.get("notices", []) if n.get("kind") == "weather_update" and n.get("at", -1) >= now - 2]
+        if not notices:
+            return
+        text = " ".join(str(n.get("text", "")) for n in notices)
+        if NOT_OCCURRED.search(text) or not re.search(r"\bdelay(?:s|ed)?\b|\blate\b|\bdisrupt", text, re.I):
+            return
+        # The world has already applied the realized delay to the confirmed booking's arrival: check it as it stands.
+        if self.keep_valid(observation, booking):
+            return
+        scenario = dict(self.facts["weather"])
+        before = self.offers.get(booking.get("option_id"), {}).get("arrival_minute")
+        delay = None
+        if booking.get("weather_exposed") and type(before) in (int, float) and booking.get("arrival_minute", before) > before:
+            delay = booking["arrival_minute"] - before + self.facts["weather"].get(booking["mode"], 0)
+        else:
+            stated = {int(m) for m in re.findall(r"\b(\d{1,3})[- ]minutes?\b", text)}
+            delay = stated.pop() if len(stated) == 1 else None
+        if delay is not None and booking.get("mode") in scenario:
+            scenario[booking["mode"]] = max(scenario[booking["mode"]], delay)
+        pending = [_action("read", id=source["id"]) for source in observation["source_catalog"]
+                   if source["id"] not in self.documents or self.documents[source["id"]]["version"] != source["version"]]
+        for hold in observation["holds"]:
+            if hold.get("status") != "held" or hold.get("option_id") == booking.get("option_id"):
+                continue
+            if not now + 4 < hold["expires_at"] <= now + 6:
+                continue  # either too late anyway, or the ordinary sequence still fits
+            offer = self.offers.get(hold["option_id"])
+            if offer is None or self.purchase_plan(observation, offer, booking, weather=scenario, at=now) is None:
+                continue
+            if delay is None and self.purchase_plan(observation, offer, booking, weather=dict(self.facts["weather"]), at=now) is None:
+                continue  # the size of the delay is unknown and the switch is not safe without it
+            # search too: the refresh then skips its own search, and cached offers stay current with the delay
+            rows_out = self.batch([_action("search")] + pending[:1] + [_action("cancel", id=booking["id"], code=self.facts["consent"])])
+            self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], result=_copy.deepcopy(rows_out[-1])))
+            self.skip_search_once = True
+            return
 
     def first_service_rush(self):
         """True when buying now still meets the first-service deadline but a two-minute refresh first would not."""
