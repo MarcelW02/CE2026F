@@ -718,6 +718,39 @@ def read_ticket_refunds(offers, documents):
     return known, pending
 
 
+REUSE_REFUND_CLAUSES = True  # a newly listed ticket whose clause is word for word one already interpreted reuses that rule
+
+
+def reuse_refund_clauses(pending, documents, previous_packet, previous, refunds):
+    """{source_id: [offer ids]} still to interpret -> the same minus tickets whose refund clause text is identical to
+    the clause of a ticket interpreted earlier (same wording, so the same rule); those go into refunds."""
+    known = {}
+    for source in (previous_packet or {}).get("documents", []):
+        split = split_ticket_terms(source.get("text", ""))
+        if not split:
+            continue
+        for identifier, clause in split[1].items():
+            expression = previous.get("refund_terms", {}).get(identifier, "missing")
+            if expression == "missing":
+                continue
+            key = (source["id"], clause.strip())
+            if key in known and json.dumps(known[key], sort_keys=True) != json.dumps(expression, sort_keys=True):
+                known[key] = "conflict"
+            elif key not in known:
+                known[key] = deepcopy(expression)
+    remaining = {}
+    for source_id, identifiers in pending.items():
+        split = split_ticket_terms(documents.get(source_id, {}).get("text", ""))
+        for identifier in identifiers:
+            clause = split[1].get(identifier) if split else None
+            expression = known.get((source_id, clause.strip()), "missing") if clause else "missing"
+            if expression in ("missing", "conflict"):
+                remaining.setdefault(source_id, []).append(identifier)
+            else:
+                refunds[identifier] = deepcopy(expression)
+    return remaining
+
+
 def read_local_facts(request, documents, carriers=()):
     facts, asks = {}, set()
     profile = re.fullmatch(
@@ -1880,6 +1913,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
         return None
     local, pending = parsed
     refunds.update(local)
+    if REUSE_REFUND_CLAUSES and previous is not None and pending:
+        pending = reuse_refund_clauses(pending, documents, previous_packet, previous, refunds)
     pending_ids = [identifier for identifiers in pending.values() for identifier in identifiers]
     expression_keys = [key for key in ("budget_limit", "arrival_deadline") if key in asks]
     expression_keys += ["refund_groups"] if pending_ids else []
