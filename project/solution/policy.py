@@ -2247,6 +2247,7 @@ CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the cla
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
 FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
+URGENT_CONFIRM = True       # when the booking is late after a delay report, cancel and confirm the live backup in one batch
 
 
 class LateSalesController(_Controller):
@@ -2325,16 +2326,60 @@ class LateSalesController(_Controller):
         for hold in observation["holds"]:
             if hold.get("status") != "held" or hold.get("option_id") == booking.get("option_id"):
                 continue
-            if not now + 4 < hold["expires_at"] <= now + 6:
-                continue  # either too late anyway, or the ordinary sequence still fits
-            offer = self.offers.get(hold["option_id"])
-            if offer is None or self.purchase_plan(observation, offer, booking, weather=scenario, at=now) is None:
+            expires = hold["expires_at"]
+            # Confirm finishes at now+2 when started immediately; the hold must still be live then.
+            if expires <= now + 2:
                 continue
-            if delay is None and self.purchase_plan(observation, offer, booking, weather=dict(self.facts["weather"]), at=now) is None:
+            offer = self.offers.get(hold["option_id"])
+            if offer is None:
+                continue
+            tight = expires <= now + 6
+            if not URGENT_CONFIRM and not (now + 4 < expires <= now + 6):
+                continue  # legacy window only
+            if not URGENT_CONFIRM and not tight:
+                continue
+            # Tight holds fail purchase_plan's now+4 expiry check; evaluate as if cancel already started.
+            plan_at = now - 2 if (URGENT_CONFIRM and expires <= now + 4) else now
+            plan = self.purchase_plan(observation, offer, booking, weather=scenario, at=plan_at)
+            if plan is None:
+                continue
+            if delay is None and self.purchase_plan(observation, offer, booking, weather=dict(self.facts["weather"]), at=plan_at) is None:
                 continue  # the size of the delay is unknown and the switch is not safe without it
-            # search too: the refresh then skips its own search, and cached offers stay current with the delay
-            rows_out = self.batch([_action("search")] + pending[:1] + [_action("cancel", id=booking["id"], code=self.facts["consent"])])
-            self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], result=_copy.deepcopy(rows_out[-1])))
+            self.serial += 1
+            key = "contract-booking-" + str(self.serial)
+            # Cancel before confirm in the same batch so the active outbound is cleared first; both start at `now`
+            # under the three common slots, so confirmation completes before a hold that expires at now+3..now+5.
+            actions = [
+                _action("cancel", id=booking["id"], code=self.facts["consent"]),
+                _action("confirm", id=hold["id"], code=self.facts["consent"], key=key),
+            ]
+            if URGENT_CONFIRM and expires <= now + 4:
+                # Keep the critical path to cancel+confirm so both finish before a now+3..now+5 hold expires.
+                rows_out = self.batch(actions)
+            else:
+                rows_out = self.batch([_action("search")] + pending[:1] + actions)
+                self.skip_search_once = True
+            confirm_row = rows_out[-1]
+            booking_row = None
+            if confirm_row.get("ok") or confirm_row.get("interrupted"):
+                receipt = self.call("status", key=key)
+                booking_row = receipt.get("booking")
+            if not (booking_row and booking_row.get("status") == "confirmed"):
+                self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], urgent=True,
+                                       expires_at=expires, confirmed=False,
+                                       result=_copy.deepcopy(confirm_row)))
+                return
+            reference = booking_row.get("refund_contract_source", {})
+            evidence = self.interpreted_documents.get(reference.get("id"))
+            matches = evidence is not None and evidence["version"] == reference.get("version")
+            self.booked_programs[booking_row["id"]] = (
+                _copy.deepcopy(self.program["refund_terms"].get(offer["id"])) if matches else None)
+            self.booked_evidence[booking_row["id"]] = dict(
+                purchased_source=_copy.deepcopy(reference),
+                read_source=_copy.deepcopy(evidence), interpreted_version_matches=matches)
+            self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], urgent=True,
+                                   expires_at=expires, confirmed=True, key=key,
+                                   result=_copy.deepcopy(confirm_row)))
             self.skip_search_once = True
             return
 
