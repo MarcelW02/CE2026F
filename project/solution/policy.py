@@ -357,6 +357,17 @@ NEGATED_CARRIER = re.compile(
     r"not to be used|other than)\s+(?:carrier\s+)?([A-Z][\w-]*)|[Cc]arrier ([A-Z][\w-]*) is not to be used")
 
 
+REFUSED_CARRIER_MORE = re.compile(
+    r"\b([A-Z][\w-]*) (?:is|are) (?:now |also )?(?:excluded|not permitted|no longer permitted|not allowed|no longer allowed|"
+    r"barred|ruled out)|(?:excludes|avoids|bars|rules out|refuses)\s+(?:carrier\s+)?([A-Z][\w-]*)|[Aa]void\s+([A-Z][\w-]*)")
+
+
+def refused_carriers(text):
+    found = {m.group(1) or m.group(2) for m in NEGATED_CARRIER.finditer(text)}
+    found |= {m.group(1) or m.group(2) or m.group(3) for m in REFUSED_CARRIER_MORE.finditer(text)}
+    return {name for name in found if name}
+
+
 def tolerant_traveler(request, profile_text, carriers):
     """Preferred mode, step-free need and excluded carriers from plain wording; None when anything is unclear."""
     modes = set(re.findall(r"\b(flight|train|coach)\b", profile_text, re.IGNORECASE))
@@ -1669,6 +1680,22 @@ def undo_transfer_shift(scoped, key, answer):
     return re.sub(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)", fix, answer)
 
 
+FOREIGN_CLOCK_CHECK = True  # an arrival answer with a time its source never states gets the typed retry once
+
+
+def foreign_clocks(scoped, answer):
+    if not isinstance(answer, str) or answer.strip().upper() == "OTHER":
+        return []
+    source = (((scoped.get("observation") or {}).get("operational_sources") or {}).get("arrival_deadline") or {}).get("id")
+    texts = [doc.get("text", "") for doc in scoped.get("documents", []) if doc.get("id") == source]
+    if not texts or any(re.search(r"\b\d+\s*(?:-\s*)?min(?:ute)?s?\s+(?:before|earlier|prior|ahead|after|later)\b|\bhalf an hour\b|\bquarter\b",
+                                  text, re.I) for text in texts):
+        return []
+    stated = set().union(*(all_clocks(text) for text in texts))
+    answered = [int(h) * 60 + int(m) for h, m in re.findall(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)", answer)]
+    return ["%02d:%02d" % divmod(v, 60) for v in answered if stated and v not in stated]
+
+
 TYPED_REPAIR = True  # an unreadable typed answer gets one typed retry with the parse error, before the regular call
 
 
@@ -1900,10 +1927,21 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                               if offer["id"] not in covered and offer["id"] not in failed_offers]
         if "facts" in reply:
             result["facts"] = reply["facts"]
+        if (FOREIGN_CLOCK_CHECK and not repairing and "arrival_deadline" in result and "arrival_deadline" not in errors
+                and (foreign := foreign_clocks(scoped, reply.get("arrival_deadline")))):
+            errors["arrival_deadline"] = (reply.get("arrival_deadline"), "uses %s, which the current arrival source does not "
+                                          "state; write the deadline the current source states" % ", ".join(foreign))
+            kept_arrival = result.pop("arrival_deadline")
+            failed_keys.append("arrival_deadline")
+        else:
+            kept_arrival = None
         if TYPED_REPAIR and errors and not repairing and any(
                 str(text or "").strip().upper() != "OTHER" for text, _ in errors.values()):
             failed_keys, failed_offers = typed_repair(api, settings, instructions, scoped, full, label, result,
                                                       failed_keys, failed_offers, errors)
+        if kept_arrival is not None and "arrival_deadline" in failed_keys:
+            failed_keys.remove("arrival_deadline")  # the retry did not help: keep the first reading
+            result["arrival_deadline"] = kept_arrival
         if failed_keys or failed_offers:
             result["_failed"] = {"keys": failed_keys, "offers": failed_offers}
         return result
@@ -1984,10 +2022,20 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                     if notice["kind"] != "user_update":
                         continue
                     own = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), notice["text"])]
-                    no = {m.group(1) or m.group(2) for m in NEGATED_CARRIER.finditer(notice["text"])}
+                    no = refused_carriers(notice["text"])
+                    plain = re.sub(r"(?:was|were|had been) (?:permitted|allowed)[^.;,]*", "", notice["text"], flags=re.I)
                     if own and set(own) == no and not re.search(r"\b(?:except|unless|again|lift\w*|instead|allow\w*|permit\w*|"
-                                                                r"no longer (?:avoid|exclude))\b", notice["text"], re.IGNORECASE):
+                                                                r"no longer (?:avoid|exclude))\b", plain, re.IGNORECASE):
                         sure_exclusions += sorted(no)  # this notice alone plainly rules the carrier out
+                for source_id in sorted(changed):
+                    for sentence in re.split(r"(?<=[.;!?])\s+", documents.get(source_id, {}).get("text", "")):
+                        own = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), sentence)]
+                        no = refused_carriers(sentence)
+                        plain = re.sub(r"(?:was|were|had been) (?:permitted|allowed)[^.;,]*", "", sentence, flags=re.I)
+                        if own and set(own) == no and not re.search(
+                                r"\b(?:except|unless|again|lift\w*|instead|allow\w*|permit\w*|previous\w*|formerly|"
+                                r"no longer (?:avoid|exclude))\b", plain, re.IGNORECASE):
+                            sure_exclusions += sorted(no)  # a changed source plainly rules the carrier out
             names_carrier = any(re.search(r"\b%s\b" % re.escape(name), updates, re.IGNORECASE) for name in carriers)
             contract_ids = {budget_id, arrival_id} | fare_ids
             traveler_words = TRAVELER_WORDS_NARROW if NARROW_UPDATE_ASKS else TRAVELER_WORDS
@@ -2377,6 +2425,7 @@ SEVERE_DELAY = 240
 CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the claim rides with the confirmation, not the hold
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
+FORECAST_FALLBACK = True    # Forecast episode without pending forecast rows: rebuild them from the forecast source
 OBSERVED_WEATHER = True     # realized delays measured from exposed tickets' arrival shifts override the model's reading
 FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
 
@@ -2423,10 +2472,52 @@ class LateSalesController(_Controller):
                 self.apply_observed_weather()
             except Exception:
                 pass
+        if self.program is not None and FORECAST_FALLBACK:
+            try:
+                self.ensure_forecast_rows()
+            except Exception:
+                pass
         if self.program is not None:
             self.restore_verbatim_consent()
             self.use_untried_consent()  # a re-interpretation may repeat an approval code already refused
         return result
+
+    def ensure_forecast_rows(self):
+        """A Forecast episode whose interpretation lists no pending forecast (a reworded outlook the model missed) would
+        skip every hedge: rebuild the rows from the forecast source itself - modes named there (else the exposed modes on
+        sale), the report minute and the estimated delay (unknown -> treated as severe by the planner)."""
+        observation = self.world.observe()
+        if observation.get("difficulty") != "forecast":
+            return
+        now = observation["virtual_minute"]
+        if any(n.get("kind") == "weather_update" for n in observation.get("notices", [])):
+            return
+        rows = self.program["facts"].get("forecasts")
+        if not isinstance(rows, list):
+            rows = []
+        if any(type(r.get("at")) in (int, float) and r["at"] > now for r in rows if isinstance(r, dict)):
+            return
+        texts = [doc.get("text", "") for key, doc in self.documents.items()
+                 if re.search(r"weather|forecast|outlook|operat", key, re.I)]
+        text = " ".join(texts)
+        if not text:
+            return
+        named = []
+        for word, mode in (("flight", "flight"), ("air", "flight"), ("plane", "flight"), ("train", "train"),
+                           ("rail", "train"), ("coach", "coach"), ("bus", "coach")):
+            if re.search(r"\b%ss?\b" % word, text, re.I) and mode not in named:
+                named.append(mode)
+        exposed = sorted({o["mode"] for i, o in self.offers.items() if o.get("weather_exposed")})
+        modes = [m for m in named if m in exposed] or exposed
+        report = [int(m) for m in re.findall(r"(?:report|update|result|outcome)[^.]*?\bminute (\d{1,2})\b", text, re.I)]
+        report = [m for m in report if m > now] or [m for m in (int(x) for x in re.findall(r"\bminute (\d{1,2})\b", text)) if m > now]
+        when = min(report) if report else observation.get("handoff_minute", 28) - 10
+        delay = re.search(r"(\d{1,3})[- ]minutes?\b[^.]*(?:delay|late|behind)|(?:delay|late|behind)[^.]*?(\d{1,3})[- ]minutes?", text, re.I)
+        value = int(delay[1] or delay[2]) if delay else None
+        added = [dict(mode=m, delay=value, at=when, probability=None) for m in modes]
+        if added:
+            self.program["facts"]["forecasts"] = rows + added
+            self.trace.append(dict(kind="forecast_fallback", at=now, rows=added))
 
     def weather_baseline_from(self, offers):
         """Remember each offer's arrival as first seen in a search (weather notices shift exposed arrivals later)."""
@@ -3073,6 +3164,17 @@ class LateSalesController(_Controller):
             read_source=_copy.deepcopy(evidence), interpreted_version_matches=matches)
         return True
 
+    def waiver_deadline_near(self, minute):
+        """True when a hotel source names a claim deadline ('before virtual minute 8') at or before `minute`: then the
+        claim must not wait for a later batch."""
+        for key, doc in self.documents.items():
+            if "hotel" not in key and "bulletin" not in key and "waiver" not in key:
+                continue
+            for found in re.findall(r"(?:before|by|until|no later than)\s+(?:virtual\s+)?minute\s+(\d{1,2})", doc.get("text", ""), re.I):
+                if int(found) <= minute:
+                    return True
+        return False
+
     def call(self, tool, **arguments):
         if tool == "claim" and PARALLEL_CLAIM and not getattr(self, "claim_seen", False):
             # The supplied loop claims the waiver before planning; run it in parallel with the next batch instead
@@ -3082,7 +3184,8 @@ class LateSalesController(_Controller):
             deadline = observation.get("booking_deadline")
             # Only when claim (2) + hold (1) + confirm (2) in sequence would miss the first-service deadline.
             if (self.active(observation) is None and deadline is not None
-                    and observation["virtual_minute"] + 5 > deadline):
+                    and observation["virtual_minute"] + 5 > deadline
+                    and not self.waiver_deadline_near(observation["virtual_minute"] + 6)):
                 self.pending_claim = dict(arguments)
                 return {"ok": True, "deferred": True}
         # While an announced forecast is unresolved, keep the supplied wait: prepare() times its backup hold to
