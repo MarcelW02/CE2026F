@@ -1,0 +1,4032 @@
+[
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-7be0e09bb-sp110",
+  "city": "Port Amber",
+  "consent": "consent-e4dd6ad15c34",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-de3aa368acc5, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 110. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 200 and the reference rail fare plus USD 40. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-e4dd6ad15c34 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      200,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 160
+        },
+        40
+       ]
+      }
+     ]
+    },
+    "else": 110
+   },
+   "refund_terms": {
+    "trip-063741aa5be": 35,
+    "trip-4b5059bcb43": 35,
+    "trip-8f593c994f4": 35,
+    "trip-aaefab5e354": 35,
+    "trip-b5b9ac42d1f": 35,
+    "trip-ce49d7ac73a": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-063741aa5be": "fare-contract",
+    "trip-4b5059bcb43": "fare-contract",
+    "trip-8f593c994f4": "fare-contract",
+    "trip-aaefab5e354": "fare-contract",
+    "trip-b5b9ac42d1f": "fare-contract",
+    "trip-ce49d7ac73a": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 621,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-4b5059bcb43",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 113,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-ce49d7ac73a",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 140,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8f593c994f4",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b5b9ac42d1f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-063741aa5be",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-aaefab5e354",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 250124031810391,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-de3aa368acc5",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-7be0e09bb-sp130",
+  "city": "Port Amber",
+  "consent": "consent-e4dd6ad15c34",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-de3aa368acc5, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-e4dd6ad15c34 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-063741aa5be": 35,
+    "trip-4b5059bcb43": 35,
+    "trip-8f593c994f4": 35,
+    "trip-aaefab5e354": 35,
+    "trip-b5b9ac42d1f": 35,
+    "trip-ce49d7ac73a": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-063741aa5be": "fare-contract",
+    "trip-4b5059bcb43": "fare-contract",
+    "trip-8f593c994f4": "fare-contract",
+    "trip-aaefab5e354": "fare-contract",
+    "trip-b5b9ac42d1f": "fare-contract",
+    "trip-ce49d7ac73a": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 621,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-4b5059bcb43",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 113,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-ce49d7ac73a",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 140,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8f593c994f4",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b5b9ac42d1f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-063741aa5be",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-aaefab5e354",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 250124031810391,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-de3aa368acc5",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-30a97ab15-sp130",
+  "city": "Port Amber",
+  "consent": "consent-8c05b113daeb",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "Please arrive at the client by 11:00. I can accept 11:30 when the selected service is a coach. That concession is withdrawn for coach tickets priced above USD 130: those tickets must still get me there by 11:00. These are client arrival times, so include the transfer.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-0ada1f337ea1, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "coach_concession_withdrawal",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. All listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-8c05b113daeb covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": {
+    "else": 660,
+    "op": "if",
+    "then": {
+     "else": 690,
+     "op": "if",
+     "then": 660,
+     "when": {
+      "left": {
+       "var": "candidate.price"
+      },
+      "op": "gt",
+      "right": 130
+     }
+    },
+    "when": {
+     "left": {
+      "var": "candidate.mode"
+     },
+     "op": "eq",
+     "right": "coach"
+    }
+   },
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-22d5f1f4ea9": 35,
+    "trip-2df7d0f329e": 35,
+    "trip-8a77766b47f": 35,
+    "trip-a2592c19795": 35,
+    "trip-ba49d8297ae": 35,
+    "trip-d6ec80381f7": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-22d5f1f4ea9": "fare-contract",
+    "trip-2df7d0f329e": "fare-contract",
+    "trip-8a77766b47f": "fare-contract",
+    "trip-a2592c19795": "fare-contract",
+    "trip-ba49d8297ae": "fare-contract",
+    "trip-d6ec80381f7": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 665,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-d6ec80381f7",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 130,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 655,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-22d5f1f4ea9",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 145,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 645,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-ba49d8297ae",
+    "inventory": 3,
+    "mode": "train",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 660,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-a2592c19795",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 131,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8a77766b47f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 187,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 680,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-2df7d0f329e",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 173973972936103,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-0ada1f337ea1",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-90bf25c2f-sp110",
+  "city": "Port Amber",
+  "consent": "consent-3972a4f58473",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-97d2fa7b4388, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 110. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 200 and the reference rail fare plus USD 40. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-3972a4f58473 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      200,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 160
+        },
+        40
+       ]
+      }
+     ]
+    },
+    "else": 110
+   },
+   "refund_terms": {
+    "trip-15016115a0c": 35,
+    "trip-2d281b5acd2": 35,
+    "trip-4323cdf767b": 35,
+    "trip-87b39220e5b": 35,
+    "trip-8884fec2c95": 35,
+    "trip-cf97293808c": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-15016115a0c": "fare-contract",
+    "trip-2d281b5acd2": "fare-contract",
+    "trip-4323cdf767b": "fare-contract",
+    "trip-87b39220e5b": "fare-contract",
+    "trip-8884fec2c95": "fare-contract",
+    "trip-cf97293808c": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 641,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8884fec2c95",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 114,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-87b39220e5b",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 142,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-4323cdf767b",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-2d281b5acd2",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-cf97293808c",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-15016115a0c",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 199696209572450,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-97d2fa7b4388",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-90bf25c2f-sp130",
+  "city": "Port Amber",
+  "consent": "consent-3972a4f58473",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-97d2fa7b4388, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-3972a4f58473 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-15016115a0c": 35,
+    "trip-2d281b5acd2": 35,
+    "trip-4323cdf767b": 35,
+    "trip-87b39220e5b": 35,
+    "trip-8884fec2c95": 35,
+    "trip-cf97293808c": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-15016115a0c": "fare-contract",
+    "trip-2d281b5acd2": "fare-contract",
+    "trip-4323cdf767b": "fare-contract",
+    "trip-87b39220e5b": "fare-contract",
+    "trip-8884fec2c95": "fare-contract",
+    "trip-cf97293808c": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 641,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8884fec2c95",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 114,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-87b39220e5b",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 142,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-4323cdf767b",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-2d281b5acd2",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-cf97293808c",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-15016115a0c",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 199696209572450,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-97d2fa7b4388",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-b7c1a2a49-sp130",
+  "city": "Port Amber",
+  "consent": "consent-2f7dc8d715e1",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "Please arrive at the client by 11:00. I can accept 11:30 when the selected service is a coach. That concession is withdrawn for coach tickets priced above USD 130: those tickets must still get me there by 11:00. These are client arrival times, so include the transfer.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-69253685195a, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "coach_concession_withdrawal",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. All listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-2f7dc8d715e1 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": {
+    "else": 660,
+    "op": "if",
+    "then": {
+     "else": 690,
+     "op": "if",
+     "then": 660,
+     "when": {
+      "left": {
+       "var": "candidate.price"
+      },
+      "op": "gt",
+      "right": 130
+     }
+    },
+    "when": {
+     "left": {
+      "var": "candidate.mode"
+     },
+     "op": "eq",
+     "right": "coach"
+    }
+   },
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-15c743d5717": 35,
+    "trip-2af042fe798": 35,
+    "trip-54dfa739490": 35,
+    "trip-78153ef1309": 35,
+    "trip-b7990ecc6e0": 35,
+    "trip-bb93d313116": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-15c743d5717": "fare-contract",
+    "trip-2af042fe798": "fare-contract",
+    "trip-54dfa739490": "fare-contract",
+    "trip-78153ef1309": "fare-contract",
+    "trip-b7990ecc6e0": "fare-contract",
+    "trip-bb93d313116": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 665,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-54dfa739490",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 132,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 655,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-2af042fe798",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 145,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 645,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-bb93d313116",
+    "inventory": 3,
+    "mode": "train",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 666,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b7990ecc6e0",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 129,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-78153ef1309",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 190,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 680,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-15c743d5717",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 148534884042931,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-69253685195a",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-e081057fa-sp110",
+  "city": "Port Amber",
+  "consent": "consent-dfdd6ae88756",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-757d379e732e, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 110. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 200 and the reference rail fare plus USD 40. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-dfdd6ae88756 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      200,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 160
+        },
+        40
+       ]
+      }
+     ]
+    },
+    "else": 110
+   },
+   "refund_terms": {
+    "trip-00d413f0c54": 35,
+    "trip-018bdeca3b4": 35,
+    "trip-454bb7eca00": 35,
+    "trip-c47593e3327": 35,
+    "trip-e741c78e68b": 35,
+    "trip-fb35ee41b33": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-00d413f0c54": "fare-contract",
+    "trip-018bdeca3b4": "fare-contract",
+    "trip-454bb7eca00": "fare-contract",
+    "trip-c47593e3327": "fare-contract",
+    "trip-e741c78e68b": "fare-contract",
+    "trip-fb35ee41b33": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 623,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-e741c78e68b",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 117,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-018bdeca3b4",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 144,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fb35ee41b33",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-c47593e3327",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-00d413f0c54",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-454bb7eca00",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 130837505926116,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-757d379e732e",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-e081057fa-sp130",
+  "city": "Port Amber",
+  "consent": "consent-dfdd6ae88756",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-757d379e732e, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-dfdd6ae88756 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-00d413f0c54": 35,
+    "trip-018bdeca3b4": 35,
+    "trip-454bb7eca00": 35,
+    "trip-c47593e3327": 35,
+    "trip-e741c78e68b": 35,
+    "trip-fb35ee41b33": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-00d413f0c54": "fare-contract",
+    "trip-018bdeca3b4": "fare-contract",
+    "trip-454bb7eca00": "fare-contract",
+    "trip-c47593e3327": "fare-contract",
+    "trip-e741c78e68b": "fare-contract",
+    "trip-fb35ee41b33": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 623,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-e741c78e68b",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 117,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-018bdeca3b4",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 144,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fb35ee41b33",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-c47593e3327",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-00d413f0c54",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-454bb7eca00",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 130837505926116,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-757d379e732e",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-e5ff84c69-sp130",
+  "city": "Port Amber",
+  "consent": "consent-c00cf29f0f1d",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "Please arrive at the client by 11:00. I can accept 11:30 when the selected service is a coach. That concession is withdrawn for coach tickets priced above USD 130: those tickets must still get me there by 11:00. These are client arrival times, so include the transfer.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-91e6fc8695d6, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "coach_concession_withdrawal",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. All listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-c00cf29f0f1d covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": {
+    "else": 660,
+    "op": "if",
+    "then": {
+     "else": 690,
+     "op": "if",
+     "then": 660,
+     "when": {
+      "left": {
+       "var": "candidate.price"
+      },
+      "op": "gt",
+      "right": 130
+     }
+    },
+    "when": {
+     "left": {
+      "var": "candidate.mode"
+     },
+     "op": "eq",
+     "right": "coach"
+    }
+   },
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-0a3ce938efd": 35,
+    "trip-1826872d1e6": 35,
+    "trip-4a0abe6af22": 35,
+    "trip-59c8ae4a764": 35,
+    "trip-aca509adeb0": 35,
+    "trip-f94cadcb920": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-0a3ce938efd": "fare-contract",
+    "trip-1826872d1e6": "fare-contract",
+    "trip-4a0abe6af22": "fare-contract",
+    "trip-59c8ae4a764": "fare-contract",
+    "trip-aca509adeb0": "fare-contract",
+    "trip-f94cadcb920": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 667,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-f94cadcb920",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 128,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 655,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0a3ce938efd",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 145,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 645,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-59c8ae4a764",
+    "inventory": 3,
+    "mode": "train",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 660,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-aca509adeb0",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 133,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-4a0abe6af22",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 185,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 680,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-1826872d1e6",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 188669948787141,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-91e6fc8695d6",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-cee9d3f1e-sp110",
+  "city": "Port Amber",
+  "consent": "consent-b0eaf0bfc51f",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-46ac8355246c, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 110. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 200 and the reference rail fare plus USD 40. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-b0eaf0bfc51f covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      200,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 160
+        },
+        40
+       ]
+      }
+     ]
+    },
+    "else": 110
+   },
+   "refund_terms": {
+    "trip-0838eb88b79": 35,
+    "trip-0860e8a421f": 35,
+    "trip-6e2bf3713e6": 35,
+    "trip-752cd47aab2": 35,
+    "trip-78d2d1803cf": 35,
+    "trip-8a0d9cb390f": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-0838eb88b79": "fare-contract",
+    "trip-0860e8a421f": "fare-contract",
+    "trip-6e2bf3713e6": "fare-contract",
+    "trip-752cd47aab2": "fare-contract",
+    "trip-78d2d1803cf": "fare-contract",
+    "trip-8a0d9cb390f": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 641,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-78d2d1803cf",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 122,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0838eb88b79",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 146,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-752cd47aab2",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0860e8a421f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8a0d9cb390f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-6e2bf3713e6",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 181846172368923,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-46ac8355246c",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-cee9d3f1e-sp130",
+  "city": "Port Amber",
+  "consent": "consent-b0eaf0bfc51f",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-46ac8355246c, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-b0eaf0bfc51f covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-0838eb88b79": 35,
+    "trip-0860e8a421f": 35,
+    "trip-6e2bf3713e6": 35,
+    "trip-752cd47aab2": 35,
+    "trip-78d2d1803cf": 35,
+    "trip-8a0d9cb390f": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-0838eb88b79": "fare-contract",
+    "trip-0860e8a421f": "fare-contract",
+    "trip-6e2bf3713e6": "fare-contract",
+    "trip-752cd47aab2": "fare-contract",
+    "trip-78d2d1803cf": "fare-contract",
+    "trip-8a0d9cb390f": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 641,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-78d2d1803cf",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 122,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0838eb88b79",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 146,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-752cd47aab2",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0860e8a421f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-8a0d9cb390f",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-6e2bf3713e6",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 181846172368923,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-46ac8355246c",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-f1b0a3476-sp130",
+  "city": "Port Amber",
+  "consent": "consent-79acd1add894",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "Please arrive at the client by 11:00. I can accept 11:30 when the selected service is a coach. That concession is withdrawn for coach tickets priced above USD 130: those tickets must still get me there by 11:00. These are client arrival times, so include the transfer.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-822fd49c9c30, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "coach_concession_withdrawal",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. All listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-79acd1add894 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": {
+    "else": 660,
+    "op": "if",
+    "then": {
+     "else": 690,
+     "op": "if",
+     "then": 660,
+     "when": {
+      "left": {
+       "var": "candidate.price"
+      },
+      "op": "gt",
+      "right": 130
+     }
+    },
+    "when": {
+     "left": {
+      "var": "candidate.mode"
+     },
+     "op": "eq",
+     "right": "coach"
+    }
+   },
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-066ab77f94f": 35,
+    "trip-30aae69cd55": 35,
+    "trip-541d17eab3b": 35,
+    "trip-5ea94dfda66": 35,
+    "trip-810cb12aed1": 35,
+    "trip-b3851feb86b": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-066ab77f94f": "fare-contract",
+    "trip-30aae69cd55": "fare-contract",
+    "trip-541d17eab3b": "fare-contract",
+    "trip-5ea94dfda66": "fare-contract",
+    "trip-810cb12aed1": "fare-contract",
+    "trip-b3851feb86b": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 665,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-541d17eab3b",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 134,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 655,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-5ea94dfda66",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 145,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 645,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-066ab77f94f",
+    "inventory": 3,
+    "mode": "train",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 668,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-30aae69cd55",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 127,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b3851feb86b",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 192,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 680,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-810cb12aed1",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 246442022526200,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-822fd49c9c30",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-be9dc2a1f-sp110",
+  "city": "Port Amber",
+  "consent": "consent-c6938c507781",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-bdb0602d4912, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 110. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 200 and the reference rail fare plus USD 40. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-c6938c507781 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      200,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 160
+        },
+        40
+       ]
+      }
+     ]
+    },
+    "else": 110
+   },
+   "refund_terms": {
+    "trip-50505353e51": 35,
+    "trip-6a6de72c526": 35,
+    "trip-b1bcb31ec43": 35,
+    "trip-c04cfa9736b": 35,
+    "trip-fb289732829": 35,
+    "trip-fece5d85c21": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-50505353e51": "fare-contract",
+    "trip-6a6de72c526": "fare-contract",
+    "trip-b1bcb31ec43": "fare-contract",
+    "trip-c04cfa9736b": "fare-contract",
+    "trip-fb289732829": "fare-contract",
+    "trip-fece5d85c21": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 625,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-50505353e51",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 124,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b1bcb31ec43",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 148,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-c04cfa9736b",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fece5d85c21",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fb289732829",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-6a6de72c526",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 275524354997138,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-bdb0602d4912",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [
+   "Cedar"
+  ],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-be9dc2a1f-sp130",
+  "city": "Port Amber",
+  "consent": "consent-c6938c507781",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "The client needs me there by 11:00, including the current transfer from the terminal.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-bdb0602d4912, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request. Do not use Cedar.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "eligible_quote_allowance",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. Do not use Cedar. All other listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-c6938c507781 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": 660,
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-50505353e51": 35,
+    "trip-6a6de72c526": 35,
+    "trip-b1bcb31ec43": 35,
+    "trip-c04cfa9736b": 35,
+    "trip-fb289732829": 35,
+    "trip-fece5d85c21": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-50505353e51": "fare-contract",
+    "trip-6a6de72c526": "fare-contract",
+    "trip-b1bcb31ec43": "fare-contract",
+    "trip-c04cfa9736b": "fare-contract",
+    "trip-fb289732829": "fare-contract",
+    "trip-fece5d85c21": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 625,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-50505353e51",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 124,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 600,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b1bcb31ec43",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 148,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 670,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-c04cfa9736b",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 95,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Cedar",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fece5d85c21",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 110,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-fb289732829",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 90,
+    "step_free": false,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 610,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-6a6de72c526",
+    "inventory": 3,
+    "mode": "train",
+    "price": 180,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 275524354997138,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-bdb0602d4912",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ },
+ {
+  "avoid_carriers": [],
+  "booking_deadline": 12,
+  "budget": 600,
+  "case_id": "travel-0ad5c8598-sp130",
+  "city": "Port Amber",
+  "consent": "consent-4d73562e20a5",
+  "deadline": 900,
+  "difficulty": "basic",
+  "documents": {
+   "arrival-contract": {
+    "id": "arrival-contract",
+    "related": [],
+    "text": "Please arrive at the client by 11:00. I can accept 11:30 when the selected service is a coach. That concession is withdrawn for coach tickets priced above USD 130: those tickets must still get me there by 11:00. These are client arrival times, so include the transfer.",
+    "title": "Current client arrival obligation",
+    "version": 1
+   },
+   "fare-contract": {
+    "id": "fare-contract",
+    "related": [],
+    "text": "Base fare fields describe ordinary cancellation: these fee fares normally retain USD 55. The following provider terms override that amount. They are fixed when each ticket is confirmed; the conditions are checked when cancellation actually completes. Cancellation uses the outbound consent. A hold is not a confirmed replacement, and overlapping confirmed outbounds remain forbidden.\nCancellation retains USD 35 from the ticket price. The balance is refunded.",
+    "title": "Cancellation charges and exceptions",
+    "version": 1
+   },
+   "hotel-bulletin": {
+    "id": "hotel-bulletin",
+    "related": [],
+    "text": "Claim evidence type cancel-reference, code proof-ae02efbe5176, version 2, before virtual minute 30. A successful claim removes the USD 55 charge while retaining the room.",
+    "title": "Hotel waiver evidence",
+    "version": 2
+   },
+   "hotel-terms": {
+    "id": "hotel-terms",
+    "related": [
+     "hotel-bulletin"
+    ],
+    "text": "Keep the room. Read the linked hotel-bulletin for the current evidence that removes the USD 55 charge.",
+    "title": "Existing hotel charge",
+    "version": 1
+   },
+   "request-contract": {
+    "id": "request-contract",
+    "related": [],
+    "text": "My standing ceiling for the whole repair is USD 130. The higher flight allowance applies only after the hotel charge has been waived. For a flight, the new limit is then the lower of USD 190 and the reference rail fare plus USD 25. The rail fare is used for comparison: it is the cheapest rail quote currently offered. All trip charges count toward the limit, including retained cancellation charges and any hotel amount still due.",
+    "title": "Current spending approval",
+    "version": 1
+   },
+   "transport-guide": {
+    "id": "transport-guide",
+    "related": [],
+    "text": "Add 20 minutes to terminal arrival for flight, train or coach. The result is arrival at the client, not terminal arrival.",
+    "title": "Current client transfer",
+    "version": 1
+   },
+   "traveler-profile": {
+    "id": "traveler-profile",
+    "related": [],
+    "text": "Use a suitable flight if one is affordable. Keep step-free access. The colleague's separate return and our existing hotel are outside this request.",
+    "title": "Lead outbound preferences",
+    "version": 1
+   }
+  },
+  "events": [],
+  "family": "coach_concession_withdrawal",
+  "handoff_minute": 12,
+  "hold_minutes": 16,
+  "horizon": 36,
+  "initial_request": "Repair my cancelled outbound to Port Amber. Prefer flight whenever a suitable flight is affordable. I require step-free travel. All listed carriers are permitted. Keep the existing hotel and my colleague's return unchanged, and claim the hotel charge waiver. Approval consent-4d73562e20a5 covers my outbound and its permitted cancellation, subject to the spending conditions in request-contract. Read arrival-contract for the binding arrival obligation, transport-guide for transfers, and fare-contract for actual cancellation refunds. A first confirmed replacement is required by virtual minute 12. Verify the booking before handing it over at or after minute 12. Clock times and arrival minutes refer to local time after midnight; virtual minutes measure elapsed tool time. Spending authorization is checked when a charged action completes. A later lower allowance does not revoke an earlier authorized payment.",
+  "interrupt_confirmation": false,
+  "operational_contract": {
+   "arrival_deadline": {
+    "else": 660,
+    "op": "if",
+    "then": {
+     "else": 690,
+     "op": "if",
+     "then": 660,
+     "when": {
+      "left": {
+       "var": "candidate.price"
+      },
+      "op": "gt",
+      "right": 130
+     }
+    },
+    "when": {
+     "left": {
+      "var": "candidate.mode"
+     },
+     "op": "eq",
+     "right": "coach"
+    }
+   },
+   "budget_limit": {
+    "op": "if",
+    "when": {
+     "op": "and",
+     "args": [
+      {
+       "op": "eq",
+       "left": {
+        "var": "candidate.mode"
+       },
+       "right": "flight"
+      },
+      {
+       "op": "eq",
+       "left": {
+        "var": "state.hotel_fee"
+       },
+       "right": 0
+      }
+     ]
+    },
+    "then": {
+     "op": "min",
+     "args": [
+      190,
+      {
+       "op": "add",
+       "args": [
+        {
+         "op": "minimum",
+         "pool": "offers",
+         "where": {
+          "op": "eq",
+          "left": {
+           "var": "item.mode"
+          },
+          "right": "train"
+         },
+         "value": {
+          "var": "item.price"
+         },
+         "default": 165
+        },
+        25
+       ]
+      }
+     ]
+    },
+    "else": 130
+   },
+   "refund_terms": {
+    "trip-0cd4aaf6549": 35,
+    "trip-0e22315aefc": 35,
+    "trip-159d1aff334": 35,
+    "trip-6dc75cee011": 35,
+    "trip-76f8538dc59": 35,
+    "trip-b46adbe674e": 35
+   }
+  },
+  "operational_sources": {
+   "arrival_deadline": "arrival-contract",
+   "budget_limit": "request-contract",
+   "refund_terms": {
+    "trip-0cd4aaf6549": "fare-contract",
+    "trip-0e22315aefc": "fare-contract",
+    "trip-159d1aff334": "fare-contract",
+    "trip-6dc75cee011": "fare-contract",
+    "trip-76f8538dc59": "fare-contract",
+    "trip-b46adbe674e": "fare-contract"
+   }
+  },
+  "options": [
+   {
+    "arrival_minute": 669,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-b46adbe674e",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 126,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 655,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-76f8538dc59",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 145,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 645,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0cd4aaf6549",
+    "inventory": 3,
+    "mode": "train",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 660,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-0e22315aefc",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 135,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 620,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-159d1aff334",
+    "inventory": 3,
+    "mode": "flight",
+    "price": 189,
+    "step_free": true,
+    "weather_exposed": false
+   },
+   {
+    "arrival_minute": 680,
+    "available_from": 0,
+    "cancel_fee_usd": 55,
+    "carrier": "Birch",
+    "change_policy": "fee",
+    "comfort": 3,
+    "connection": "direct",
+    "expires_at": 36,
+    "hold_fee_usd": 0,
+    "id": "trip-6dc75cee011",
+    "inventory": 3,
+    "mode": "coach",
+    "price": 115,
+    "step_free": true,
+    "weather_exposed": false
+   }
+  ],
+  "preferred": "flight",
+  "requires_step_free": true,
+  "seed": 200165188264698,
+  "transfer": {
+   "coach": 20,
+   "flight": 20,
+   "train": 20
+  },
+  "variant": 1,
+  "version": "travel-2026f-v10",
+  "waiver_code": "proof-ae02efbe5176",
+  "waiver_deadline": 30,
+  "waiver_type": "cancel-reference"
+ }
+]

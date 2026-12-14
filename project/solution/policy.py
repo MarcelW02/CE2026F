@@ -831,6 +831,7 @@ TRAVELER_WORDS = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*
 TRAVELER_WORDS_NARROW = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*|carrier\w*|avoid\w*|approv\w*|consent|"
                                    r"code|profile|colleague)\b", re.IGNORECASE)
 NARROW_UPDATE_ASKS = True
+KEEP_NOTICE_EXCLUSIONS = True  # a notice that plainly rules out a carrier wins over a model answer that dropped it
 
 
 def amendment_text(text):
@@ -1036,7 +1037,8 @@ ALIASES = {"mode": "candidate.mode", "carrier": "candidate.carrier", "fare": "ca
            "holdfee": "candidate.hold_fee_usd", "terminal": "candidate.arrival_minute", "cancelfee": "candidate.cancel_fee_usd",
            "booked": "candidate.confirmed_at", "confirmed": "candidate.confirmed_at", "held": "candidate.held_at"}
 ITEM_ALIASES = {"option": "item.option_id", "booked": "item.confirmed_at", "held": "item.held_at", "expires": "item.expires_at", "mode": "item.mode", "carrier": "item.carrier", "fare": "item.price", "price": "item.price", "terminal": "item.arrival_minute",
-                "arrival": "item.meeting_arrival", "stepfree": "item.step_free", "exposed": "item.weather_exposed"}
+                "arrival": "item.meeting_arrival", "stepfree": "item.step_free", "exposed": "item.weather_exposed",
+                "holdfee": "item.hold_fee_usd", "deposit": "item.hold_fee_usd", "cancelfee": "item.cancel_fee_usd"}
 XOPS = {"=": "eq", "==": "eq", "!=": "ne", "<=": "le", ">=": "ge", "<": "lt", ">": "gt"}
 OPSYM = {"eq": "=", "ne": "!=", "le": "<=", "ge": ">=", "lt": "<", "gt": ">"}
 FLIP = {"eq": "ne", "ne": "eq", "le": "gt", "gt": "le", "ge": "lt", "lt": "ge"}
@@ -1060,7 +1062,13 @@ def _value(text):
         return float(text)
     if text.lower() in ("true", "false"):
         return text.lower() == "true"
-    return text.lower() if text.lower() in MODES else text
+    lowered = MODE_SYNONYMS.get(text.lower(), text.lower())
+    return lowered if lowered in MODES else text
+
+
+MODE_SYNONYMS = {"rail": "train", "trains": "train", "bus": "coach", "coaches": "coach", "air": "flight", "plane": "flight",
+                 "flights": "flight"}
+FORMULA_VALUES = True  # X1 ceilings/deadlines may be amount formulas (was: numbers only -> TypedError -> regular call)
 
 
 FIELD_ALIASES = {"fare": "price", "fees": "retained_fees", "refunds": "total_refunds", "deposits": "uncredited_hold_deposits",
@@ -1088,9 +1096,9 @@ def _rhs(text):
 
 def _lhs(name, pool="candidate"):
     name = name.strip()
-    match = re.fullmatch(r"delay\[(flight|train|coach)\]", name, re.I)
+    match = re.fullmatch(r"delay\[(flight|train|coach|rail|bus|air|plane)\]", name, re.I)
     if match:
-        return {"var": "state.weather." + match[1].lower()}
+        return {"var": "state.weather." + MODE_SYNONYMS.get(match[1].lower(), match[1].lower())}
     low = name.lower()
     table = ITEM_ALIASES if pool == "item" else ALIASES
     if low in table:
@@ -1136,9 +1144,17 @@ def _atom(text):
     text = text.strip()
     if not text:
         raise RuleError("empty condition")
+    if text.startswith("(") and text.endswith(")"):
+        depth = 0
+        for index, ch in enumerate(text):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0 and index < len(text) - 1:
+                break
+        else:
+            return _condition(text[1:-1])  # a parenthesised condition: (a AND b), NOT (now - booked <= 10)
     low = text.lower()
-    if low.startswith("not "):
-        return {"op": "not", "arg": _atom(text[4:])}
+    if low.startswith("not ") or low.startswith("not("):
+        return {"op": "not", "arg": _atom(text[3:].strip())}
     if low in ("stepfree", "step-free", "step_free"):
         return {"op": "eq", "left": {"var": "candidate.step_free"}, "right": True}
     if low in ("exposed", "weather_exposed"):
@@ -1277,8 +1293,8 @@ def _arith(text, cond=False):
         return {"var": _norm_var(dotted)}
     plain = text.strip("`'\" ").replace("_", "").lower()
     plain = re.sub(r"^(?:usd|\$)\s*", "", plain)
-    if re.fullmatch(r"delay\[(flight|train|coach)\]", plain):
-        return {"var": "state.weather." + plain[6:-1]}
+    if re.fullmatch(r"delay\[(flight|train|coach|rail|bus|air|plane)\]", plain):
+        return {"var": "state.weather." + MODE_SYNONYMS.get(plain[6:-1], plain[6:-1])}
     if cond and plain in ALIASES:
         return {"var": ALIASES[plain]}
     if plain in REFUND_TERMS:
@@ -1301,6 +1317,8 @@ def _leaf(text, refund):
         return _arith(text)
     value = _value(text)
     if type(value) not in (int, float):
+        if FORMULA_VALUES:
+            return _arith(text, cond=True)  # a ceiling or deadline formula: min(240, CHEAPEST(mode=train; 240) + 40)
         raise RuleError("rule value must be a number or clock, got %r" % text[:30])
     return value
 
@@ -1525,11 +1543,11 @@ TYPED_INTRO = (
     "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
     "cancellation forbidden). Amendments change only what they state; keep every other condition. "
-    "A stated arrival time is already the client deadline: never add the transfer minutes to it (the planner adds them to each ticket)."
+    "A stated arrival time is already the client deadline: never add the transfer minutes to it or subtract them from it (the planner adds them to each ticket)."
     " If no single form fits (three or more outcomes, a carrier rule, and/or conditions, or one condition inside another), write the "
     "rule list X1: `X1 | value IF condition | value IF condition | ELSE value`. Rules are tried in order and the first whose "
-    "condition holds applies, so write a rule that the document says has priority over another BEFORE it (documents often list the weaker rule first and then say 'this rule has priority over the previous one'), and write a nested condition as one rule with AND. Values are numbers "
-    "or HH:MM (a refund may be FORBIDDEN). Conditions, joined by AND / OR: mode=train, carrier=Cedar, fare<=120, arrival<=10:45, "
+    "condition holds applies, so write a rule that the document says has priority over another BEFORE it (documents often list the weaker rule first and then say 'this rule has priority over the previous one'), and write a nested condition as one rule with AND. Values are numbers, "
+    "HH:MM or amount formulas such as min(240, CHEAPEST(mode=train; 240) + 40) (a refund may be FORBIDDEN). Conditions, joined by AND / OR: mode=train, carrier=Cedar, fare<=120, arrival<=10:45, "
     "delay[flight]>=40, now<=22 (the minute the action completes), hotelfee>0, fees<=65, stepfree, exposed, NOT x, and "
     "HOLD(arrival<=10:15, fare<=120, other) for a live hold (other = on a different ticket). Example: `X1 | 175 IF arrival<=10:00 | ELSE 155`. Every rule list ends with `ELSE value`. Use X1 whenever the rule can be written with the names listed here."
     " In a refund rule mode/carrier/fare/stepfree describe the ticket being cancelled, and an amount may be a formula: "
@@ -1606,6 +1624,92 @@ def typed_instructions(instructions, expression_keys, fact_keys):
     return "\n\n".join(parts)
 
 
+TRANSFER_GUARD = True  # an answered clock that is a stated clock minus a transfer time is put back to the stated clock
+
+
+def all_clocks(text):
+    found = set()
+    for match in _CLOCK.finditer(text or ""):
+        if match[3]:
+            hour, minute = int(match[1]) % 12, int(match[2] or 0)
+            hour += 12 if match[3].lower() == "p" else 0
+        else:
+            hour, minute = int(match[4]), int(match[5])
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            found.add(hour * 60 + minute)
+    return found
+
+
+def undo_transfer_shift(scoped, key, answer):
+    """The model sometimes turns 'reach the meeting site by 10:43, the transfer counts toward it' into the terminal time
+    10:23. If an answered clock is absent from the key's source but equals a stated clock minus a stated transfer time,
+    write the stated clock (the planner adds each ticket's transfer itself)."""
+    if not isinstance(answer, str):
+        return answer
+    source = (((scoped.get("observation") or {}).get("operational_sources") or {}).get(key) or {}).get("id")
+    texts = [doc.get("text", "") for doc in scoped.get("documents", []) if doc.get("id") == source]
+    if not texts:
+        return answer
+    stated = set().union(*(all_clocks(text) for text in texts))
+    if any(re.search(r"\b\d+\s*(?:-\s*)?min(?:ute)?s?\s+(?:before|earlier|prior|ahead)\b", text, re.I) for text in texts):
+        return answer  # the source itself asks for a time before a stated clock: a derived clock is expected
+    known = (((scoped.get("previous") or {}).get("facts") or {}).get("transfer") or {})
+    transfers = {int(v) for v in known.values() if type(v) in (int, float) and 0 < v <= 90}
+    transfers |= {int(n) for doc in scoped.get("documents", []) if doc.get("id") == "transport-guide"
+                  for n in re.findall(r"\b(\d{1,2})\s*(?:-\s*)?min(?:ute)?s?\b", doc.get("text", "")) if 0 < int(n) <= 90}
+    if not stated or not transfers:
+        return answer
+
+    def fix(match):
+        value = int(match[1]) * 60 + int(match[2])
+        if value in stated:
+            return match[0]
+        options = {value + shift for shift in transfers if value + shift in stated}
+        return "%02d:%02d" % divmod(options.pop(), 60) if len(options) == 1 else match[0]
+    return re.sub(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)", fix, answer)
+
+
+TYPED_REPAIR = True  # an unreadable typed answer gets one typed retry with the parse error, before the regular call
+
+
+def typed_repair(api, settings, instructions, scoped, full, label, result, failed_keys, failed_offers, errors):
+    """One low-cost typed retry for the answers that could not be compiled (not for OTHER). Returns what still fails."""
+    lines = []
+    for key, (text, error) in errors.items():
+        if str(text or "").strip().upper() == "OTHER":
+            continue
+        name = key if isinstance(key, str) else "refund term for " + ", ".join(key)
+        lines.append("- %s: `%s` -> %s" % (name, str(text)[:300], error[:160]))
+    hint = ("\n\nYOUR PREVIOUS ANSWER COULD NOT BE READ:\n" + "\n".join(lines) +
+            "\nWrite the same rule again so it can be read: one form, or X1 with only the names listed above. Conditions may use "
+            "AND, OR, NOT and parentheses; values may be formulas. Do not change its meaning. Write OTHER only if the rule "
+            "truly needs a quantity that is not listed.")
+    keys = [key for key in failed_keys if key in errors]
+    offer_ids = set(failed_offers)
+    if offer_ids:
+        keys.append("refund_groups")
+    if not keys:
+        return failed_keys, failed_offers
+    narrow = dict(scoped, offers=[offer for offer in scoped.get("offers", []) if offer["id"] in offer_ids] or scoped.get("offers", []))
+    try:
+        again = typed_response(api, settings, instructions, narrow, keys, [], full, label, repairing=True, hint=hint)
+    except Exception:
+        return failed_keys, failed_offers
+    if not again:
+        return failed_keys, failed_offers
+    still = again.get("_failed", {"keys": [], "offers": []})
+    for key in list(failed_keys):
+        if key in again and key not in still["keys"]:
+            result[key] = again[key]
+            failed_keys.remove(key)
+    for group in again.get("refund_groups", []):
+        ids = [i for i in group["offer_ids"] if i in failed_offers and i not in still["offers"]]
+        if ids:
+            result.setdefault("refund_groups", []).append({"offer_ids": ids, "retained": group["retained"]})
+            failed_offers = [i for i in failed_offers if i not in ids]
+    return failed_keys, failed_offers
+
+
 def typed_schema(expression_keys, fact_keys, full):
     properties = {}
     for key in ("budget_limit", "arrival_deadline"):
@@ -1621,10 +1725,11 @@ def typed_schema(expression_keys, fact_keys, full):
 
 COMPACT_FARES = True
 CHECK_CLOCKS = True
+CLOCKS_FIRST_VERSION_ONLY = True
 _CLOCK = re.compile(r"(?<![\d:.])(\d{1,2})(?:[:.h](\d{2}))?\s*([ap])\.?m\b\.?|(?<![\d:.])(\d{1,2})[:h](\d{2})(?![\d])")
 
 
-_SIDE = re.compile(r"\b(?:begins|starts|optional|coffee|lunch|dinner|breakfast|reception|social|ignore|irrelevant|obsolete|earlier|previous|replaced|old|colleague|hotel)\b", re.I)
+_SIDE = re.compile(r"\b(?:begins|starts|optional|coffee|lunch|dinner|breakfast|reception|social|ignore|irrelevant|obsolete|earlier|previous|replaced|old|colleague|hotel|moved|instead|was|formerly|originally|longer|supersed\w*|changed)\b", re.I)
 
 
 def text_clocks(text):
@@ -1661,6 +1766,9 @@ def unused_clocks(scoped, answer):
     texts = [doc.get("text", "") for doc in scoped.get("documents", []) if doc.get("id") == source]
     texts = [without_overridden(text) for text in texts]
     wanted = set().union(*(text_clocks(text) for text in texts)) if texts else set()
+    if CLOCKS_FIRST_VERSION_ONLY and any(doc.get("id") == source and (doc.get("version") or 1) > 1
+                                         for doc in scoped.get("documents", [])):
+        return []  # an amended arrival document names the replaced time too: re-asking pushed answers back to it
     if not wanted or not isinstance(answer, str):
         return []
     values = set()
@@ -1724,7 +1832,7 @@ def read_fare_threshold(scoped, key):
             "then": parse_value(rule[2]), "else": parse_value(default[1])}
 
 
-def typed_response(api, settings, instructions, scoped, expression_keys, fact_keys, full, label):
+def typed_response(api, settings, instructions, scoped, expression_keys, fact_keys, full, label, repairing=False, hint=""):
     """One typed call for the requested keys; None when it cannot be used (the caller then asks the native way)."""
     if not TYPED_CALLS:
         return None
@@ -1738,9 +1846,9 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
         scoped = dict(scoped, observation=observation)
     if COMPACT_FARES:
         scoped = compact_fare_documents(scoped)
-    reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys), scoped, schema,
+    reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
                      label)
-    if CHECK_CLOCKS and "arrival_deadline" in expression_keys:
+    if CHECK_CLOCKS and "arrival_deadline" in expression_keys and not repairing:
         try:
             missing = unused_clocks(scoped, reply.get("arrival_deadline"))
             if missing:
@@ -1755,9 +1863,14 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                     reply = dict(reply, arrival_deadline=again["arrival_deadline"])
         except Exception:
             pass
+    if TRANSFER_GUARD and isinstance(reply, dict) and "arrival_deadline" in expression_keys:
+        try:
+            reply = dict(reply, arrival_deadline=undo_transfer_shift(scoped, "arrival_deadline", reply.get("arrival_deadline")))
+        except Exception:
+            pass
     problems = (TypedError, KeyError, TypeError, ValueError, AttributeError, IndexError)
     try:
-        result, failed_keys, failed_offers = {}, [], []
+        result, failed_keys, failed_offers, errors = {}, [], [], {}
         for key in ("budget_limit", "arrival_deadline"):
             if key in expression_keys:
                 try:
@@ -1768,6 +1881,7 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                         result[key] = local
                         continue
                     failed_keys.append(key)
+                    errors[key] = (reply.get(key), str(error))
                     if os.environ.get("TDBG"):
                         print("TYPED PART FAIL", label, key, repr(error)[:160], json.dumps(reply.get(key))[:200])
         if "refund_groups" in expression_keys:
@@ -1779,12 +1893,17 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                     covered.update(ids)
                 except problems as error:
                     failed_offers.extend(ids)
+                    errors[tuple(ids)] = (group.get("term"), str(error))
                     if os.environ.get("TDBG"):
                         print("TYPED PART FAIL", label, ids, repr(error)[:160], json.dumps(group.get("term"))[:200])
             failed_offers += [offer["id"] for offer in scoped.get("offers", [])
                               if offer["id"] not in covered and offer["id"] not in failed_offers]
         if "facts" in reply:
             result["facts"] = reply["facts"]
+        if TYPED_REPAIR and errors and not repairing and any(
+                str(text or "").strip().upper() != "OTHER" for text, _ in errors.values()):
+            failed_keys, failed_offers = typed_repair(api, settings, instructions, scoped, full, label, result,
+                                                      failed_keys, failed_offers, errors)
         if failed_keys or failed_offers:
             result["_failed"] = {"keys": failed_keys, "offers": failed_offers}
         return result
@@ -1812,6 +1931,7 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
     asks, refunds = set(), {}
     contract = {}
     local_exclusions = []
+    sure_exclusions = []
     if previous is None:
         if len(notices) != 1 or notices[0]["kind"] != "initial_request":
             return None
@@ -1859,6 +1979,15 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                 asks.update(key for key, pattern in NOTICE_TOPICS if re.search(pattern, updates, re.IGNORECASE))
                 asks.update(TRAVELER_FACTS)
             carriers = {offer["carrier"] for offer in offers if offer.get("carrier")}
+            if KEEP_NOTICE_EXCLUSIONS:
+                for notice in new:
+                    if notice["kind"] != "user_update":
+                        continue
+                    own = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), notice["text"])]
+                    no = {m.group(1) or m.group(2) for m in NEGATED_CARRIER.finditer(notice["text"])}
+                    if own and set(own) == no and not re.search(r"\b(?:except|unless|again|lift\w*|instead|allow\w*|permit\w*|"
+                                                                r"no longer (?:avoid|exclude))\b", notice["text"], re.IGNORECASE):
+                        sure_exclusions += sorted(no)  # this notice alone plainly rules the carrier out
             names_carrier = any(re.search(r"\b%s\b" % re.escape(name), updates, re.IGNORECASE) for name in carriers)
             contract_ids = {budget_id, arrival_id} | fare_ids
             traveler_words = TRAVELER_WORDS_NARROW if NARROW_UPDATE_ASKS else TRAVELER_WORDS
@@ -1996,6 +2125,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                 response["facts"] = again["facts"]
         contract.update({key: response[key] for key in ("budget_limit", "arrival_deadline") if key in response})
         facts.update(response.get("facts", {}))
+        if sure_exclusions and isinstance(facts.get("avoid_carriers"), list):
+            facts["avoid_carriers"] = list(dict.fromkeys([*facts["avoid_carriers"], *sure_exclusions]))
         for group in response.get("refund_groups", []):
             for identifier in group["offer_ids"]:
                 if identifier in refunds or identifier not in pending_ids:
@@ -2246,6 +2377,7 @@ SEVERE_DELAY = 240
 CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the claim rides with the confirmation, not the hold
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
+OBSERVED_WEATHER = True     # realized delays measured from exposed tickets' arrival shifts override the model's reading
 FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
 
 
@@ -2285,10 +2417,61 @@ class LateSalesController(_Controller):
             except Exception:
                 pass
         result = super().refresh(initial)
+        if self.program is not None and OBSERVED_WEATHER:
+            try:
+                self.weather_baseline_from(self.offers)
+                self.apply_observed_weather()
+            except Exception:
+                pass
         if self.program is not None:
             self.restore_verbatim_consent()
             self.use_untried_consent()  # a re-interpretation may repeat an approval code already refused
         return result
+
+    def weather_baseline_from(self, offers):
+        """Remember each offer's arrival as first seen in a search (weather notices shift exposed arrivals later)."""
+        base = self.__dict__.setdefault("arrival_baseline", {})
+        for identifier, offer in offers.items():
+            if identifier not in base and type(offer.get("arrival_minute")) is int:
+                base[identifier] = (offer["arrival_minute"], offer.get("observed_at", 0), offer.get("mode"),
+                                    bool(offer.get("weather_exposed")))
+
+    def apply_observed_weather(self):
+        """The world moves every exposed ticket of a mode by the realized delay of that mode. Measure it from tickets first
+        seen before any operating report and use it instead of the model's reading, which can miss or misstate the
+        report (TA: confirmed outbound late, live backup unused, spending rules evaluated with a wrong delay)."""
+        observation = self.world.observe()
+        reports = [n["at"] for n in observation.get("notices", []) if n.get("kind") == "weather_update"]
+        if not reports:
+            return
+        first, last = min(reports), max(reports)
+        current = {}
+        for booking in observation["bookings"]:
+            if booking.get("kind") == "transport" and booking.get("status") == "confirmed":
+                current[booking["option_id"]] = booking["arrival_minute"]
+        for identifier, offer in self.offers.items():
+            if identifier not in current and offer.get("observed_at", -1) >= last and identifier in self.sale_ids:
+                current[identifier] = offer["arrival_minute"]
+        shifts = {}
+        for identifier, arrival in current.items():
+            base = self.arrival_baseline.get(identifier)
+            if not base or not base[3] or base[1] >= first or base[2] not in ("flight", "train", "coach"):
+                continue
+            shifts.setdefault(base[2], set()).add(arrival - base[0])
+        weather = self.program["facts"].get("weather")
+        if not isinstance(weather, dict):
+            return
+        changed = {}
+        for mode, values in shifts.items():
+            if len(values) == 1:
+                value = max(0, values.pop())
+                if weather.get(mode) != value:
+                    changed[mode] = (weather.get(mode), value)
+                    weather[mode] = value
+        if changed:
+            for identifier in self.sale_ids:
+                self.offer_weather[identifier] = _copy.deepcopy(weather)
+            self.trace.append(dict(kind="observed_weather", at=observation["virtual_minute"], changed=changed))
 
     def fast_recovery(self):
         """An operating notice reports a delay and our live backup hold would expire during the usual sequence
@@ -2960,6 +3143,8 @@ class LateSalesController(_Controller):
         if self.world.finished:
             # The horizon can pass during a sequence of actions; refuse the rest instead of raising.
             return [{"ok": False, "error": "Episode horizon reached or episode already finished."} for _ in actions]
+        if OBSERVED_WEATHER:
+            self.weather_baseline_from(self.offers)
         if getattr(self, "skip_search_once", False) and actions and actions[0].get("tool") == "search":
             self.skip_search_once = False
             actions = actions[1:]
