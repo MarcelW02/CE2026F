@@ -210,6 +210,9 @@ def measured_report_delays(payload, previous_packet, event):
     return delays or None
 
 
+REALISTIC_HOLD_EXPIRY = True     # anticipated backup holds expire after the hold duration, not at the horizon
+RUNAWAY_RETRY_EFFORT = "none"  # an incomplete (runaway) reply is retried once at this effort
+CARRY_FORWARD_ON_FAILURE = True  # a failed update interpretation keeps the previous verified program
 NORMALIZE_MODES = True  # 'rail'/'bus'/'air' compared with a mode inside a compiled rule mean train/coach/flight
 
 
@@ -905,6 +908,7 @@ TRAVELER_WORDS = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*
 TRAVELER_WORDS_NARROW = re.compile(r"\b(?:prefer\w*|flight|train|coach|step|accessib\w*|carrier\w*|avoid\w*|approv\w*|consent|"
                                    r"code|profile|colleague)\b", re.IGNORECASE)
 NARROW_UPDATE_ASKS = True
+PER_NOTICE_TRAVELER = True  # traveler facts are re-asked only for notices that are not plain carrier exclusions
 KEEP_NOTICE_EXCLUSIONS = True  # a notice that plainly rules out a carrier wins over a model answer that dropped it
 
 
@@ -1550,9 +1554,34 @@ def _as_booking(node):
     return node
 
 
+def lenient_typed(text):
+    """Common harmless deviations in typed answers (each one used to cost a repair or a regular call)."""
+    text = str(text).strip().strip("`").strip()
+
+    def to24(match):
+        hour, minute = int(match[1]) % 12, int(match[2])
+        return "%02d:%02d" % (hour + (12 if match[3].lower() == "p" else 0), minute)
+    text = re.sub(r"\b(\d{1,2}):(\d{2})\s*([AaPp])\.?\s*[Mm]\b\.?", to24, text)
+    text = re.sub(r"(CHEAPEST\([^;()]*;)\s*(?:default|none|null|n/a)\s*\)", r"\1 0)", text, flags=re.I)
+    text = re.sub(r"\bdelay\s*\(\s*([A-Za-z]+)\s*\)", r"delay[\1]", text)
+    text = re.sub(r"\b(flight|train|coach|rail|bus|air)s?\s+delay\b", r"delay[\1]", text, flags=re.I)
+    text = re.sub(r"\b(?:virtual\s+)?minute\s+(\d+)", r"\1", text, flags=re.I)
+
+    def members(match):
+        names = [name.strip(" '\"") for name in match[2].split(",") if name.strip(" '\"")]
+        return "(" + " OR ".join("%s=%s" % (match[1], name) for name in names) + ")"
+    text = re.sub(r"\b(mode|carrier)\s+in\s*[\(\[\{]([^)\]\}]*)[\)\]\}]", members, text, flags=re.I)
+    if not re.match(r"\s*[A-Za-z]\d+\b", text) and re.search(r"\bIF\b", text, re.I) and "|" in text:
+        text = "X1 | " + text
+    return text
+
+
+LENIENT_TYPED = True
+
+
 def build(text, refund=False):
     """'B2 | flight | 30 | 210 | 165' -> executable expression (None for a forbidden cancellation)."""
-    text = str(text).strip().strip("`")
+    text = lenient_typed(text) if LENIENT_TYPED else str(text).strip().strip("`")
     match = re.match(r"\s*([A-Za-z]\d+)\b[\s|:(,;]*(.*?)\)?\s*$", text, re.S)
     if not match:
         raise TypedError("unreadable form %r" % text[:40])
@@ -1683,6 +1712,11 @@ def typed_intro(expression_keys):
     if not expression_keys:
         return ""
     text = TYPED_INTRO
+    if not {"budget_limit", "arrival_deadline"} & set(expression_keys):
+        start = text.find("A stated arrival time is already the client deadline")
+        end = text.find("If no single form fits")
+        if 0 <= start < end:
+            text = text[:start] + text[end:]  # refund-only request: drop the ceiling and deadline guidance
     if "refund_groups" not in expression_keys:
         for piece in REFUND_ONLY_TEXT:
             text = text.replace(piece, " " if piece.startswith(" ") else "")
@@ -2107,7 +2141,32 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             names_carrier = any(re.search(r"\b%s\b" % re.escape(name), updates, re.IGNORECASE) for name in carriers)
             contract_ids = {budget_id, arrival_id} | fare_ids
             traveler_words = TRAVELER_WORDS_NARROW if NARROW_UPDATE_ASKS else TRAVELER_WORDS
-            if traveler_words.search(updates) or TRAVELER_CHANGE.search(updates) or names_carrier or "traveler-profile" in changed:
+            per_notice = PER_NOTICE_TRAVELER and "traveler-profile" not in changed
+            if per_notice:
+                # judge each notice on its own: a plain carrier exclusion does not make its neighbours traveler updates
+                remaining = []
+                for notice in new:
+                    if notice["kind"] != "user_update":
+                        continue
+                    text = re.sub(r"\s*Only the terms named in this update change\.?", "", notice["text"], flags=re.I).strip()
+                    named = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), text)]
+                    refused = refused_carriers(text)
+                    if (named and set(named) == refused and not re.search(
+                            r"\b(?:prefer\w*|flight|train|coach|step\w*|access\w*|approv\w*|consent|except|unless|again|lift\w*|"
+                            r"only|instead|replace\w*|allow\w*|permit\w*|deadline|arriv\w*|spend\w*|budget|ceiling|fare|"
+                            r"refund\w*|hotel|transfer)\b",
+                            re.sub(r"(?:was|were|had been) (?:permitted|allowed)[^.;,]*", "", text, flags=re.I), re.I)):
+                        local_exclusions = sorted(set(local_exclusions) | refused)
+                    else:
+                        remaining.append(text)
+                rest = " ".join(remaining)
+                needs_traveler = bool(rest) and (traveler_words.search(rest) or TRAVELER_CHANGE.search(rest) or any(
+                    re.search(r"\b%s\b" % re.escape(name), rest, re.I) for name in carriers))
+                if needs_traveler:
+                    asks.update(TRAVELER_FACTS)
+            if per_notice:
+                pass
+            elif traveler_words.search(updates) or TRAVELER_CHANGE.search(updates) or names_carrier or "traveler-profile" in changed:
                 named = [name for name in carriers if re.search(r"\b%s\b" % re.escape(name), updates)]
                 refused = {m.group(1) or m.group(2) for m in NEGATED_CARRIER.finditer(updates)}
                 if (names_carrier and named and set(named) == refused and "traveler-profile" not in changed
@@ -2395,6 +2454,10 @@ class RetryIncomplete:
         try:
             return self.api.json(settings, instructions, payload, schema, label)
         except ResponseFailure:
+            if RUNAWAY_RETRY_EFFORT and isinstance(settings, dict) and settings.get("effort") == "low":
+                # The same effort tends to run away again (two 4096-token failures in one private case); the retry
+                # answers without the reasoning budget, which is still better than losing the update.
+                settings = dict(settings, effort=RUNAWAY_RETRY_EFFORT)
             return self.api.json(settings, instructions, payload, schema, dict(label, attempt="retry_incomplete"))
 
     def __getattr__(self, name):
@@ -2497,7 +2560,14 @@ CLAIM_WITH_CONFIRM = True         # a very tight first-service deadline: the cla
 PARALLEL_CLAIM = True       # run the initial waiver claim with the first hold (only when the deadline is tight)
 FIRST_SERVICE_RUSH = True   # confirm the first replacement before a refresh that would miss the deadline
 FORECAST_FALLBACK = True    # Forecast episode without pending forecast rows: rebuild them from the forecast source
+FALLBACK_SKIP_NEGATED = False # the forecast fallback ignores sentences that rule a risk out
+NOTICE_HOLD_COVERAGE = True   # a notice hold is chosen by how many delay scenarios it covers, then by its cost
+WARNING_HEDGE = True          # a forecast arriving after an exposed booking: hold a sheltered backup before its sale closes
+REFUSAL_BY_LIMIT = True       # a spending refusal rules out offers no cheaper only where our limit for them is no higher
+KEEP_REFUSALS = True          # spending refusals stay in force across notices that cannot change the spending limit
+RETRY_ROOM_CLAIM = False      # claim in parallel also when the sequence leaves no room to retry a refused first confirmation
 OBSERVED_WEATHER = True     # realized delays measured from exposed tickets' arrival shifts override the model's reading
+FAST_RECOVERY_ALWAYS = False  # True: also when the ordinary sequence fits (only the hold-expiry case otherwise)
 FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
 
 
@@ -2522,7 +2592,17 @@ class LateSalesController(_Controller):
 
     def candidates(self, observation):
         if getattr(self, "refusal_revision", None) != observation["revision"]:
-            self.refused_ids, self.refusal_revision = set(), observation["revision"]
+            notices = observation.get("notices", [])
+            seen = getattr(self, "refusal_notices", 0)
+            fresh = notices[seen:] if isinstance(notices, list) else []
+            keep = (KEEP_REFUSALS and getattr(self, "refused_ids", None) and fresh and all(
+                n.get("kind") in ("forecast_update", "transport_update", "document_update")
+                and not re.search(r"spend|budget|ceiling|allowance|limit|approv|financ", str(n.get("text", "")), re.I)
+                for n in fresh))
+            if not keep:
+                self.refused_ids = set()
+            self.refusal_revision = observation["revision"]
+            self.refusal_notices = len(notices) if isinstance(notices, list) else 0
         return [offer for offer in super().candidates(observation) if offer["id"] not in self.refused_ids]
 
     def refresh(self, initial=False):
@@ -2534,6 +2614,11 @@ class LateSalesController(_Controller):
         if not initial and FAST_RECOVERY:
             try:
                 self.fast_recovery()
+            except Exception:
+                pass
+        if not initial and WARNING_HEDGE:
+            try:
+                self.warning_hedge()
             except Exception:
                 pass
         result = super().refresh(initial)
@@ -2573,6 +2658,15 @@ class LateSalesController(_Controller):
         text = " ".join(texts)
         if not text:
             return
+        if FALLBACK_SKIP_NEGATED:
+            # Sentences that rule a risk out ("no disruption is forecast", "flights are not under a watch") name no
+            # pending risk; without any remaining risk sentence there is nothing to rebuild.
+            kept = [sentence for sentence in re.split(r"(?<=[.;!?])\s+", text)
+                    if not re.search(r"\bno\b[^.]*\b(?:disruption|delay|risk|watch|warning)|\bnot\b[^.]*\b(?:under|forecast|"
+                                     r"affected|expected)|\bunaffected\b|outside (?:this|the) watch|\bmay (?:issue|revise|replace)\b", sentence, re.I)]
+            text = " ".join(kept)
+            if not re.search(r"\b(?:delay|disrupt|risk|watch|warning|late)", text, re.I):
+                return
         named = []
         for word, mode in (("flight", "flight"), ("air", "flight"), ("plane", "flight"), ("train", "train"),
                            ("rail", "train"), ("coach", "coach"), ("bus", "coach")):
@@ -2580,6 +2674,8 @@ class LateSalesController(_Controller):
                 named.append(mode)
         exposed = sorted({o["mode"] for i, o in self.offers.items() if o.get("weather_exposed")})
         modes = [m for m in named if m in exposed] or exposed
+        if FALLBACK_SKIP_NEGATED and named and not any(m in exposed for m in named):
+            return  # the risk named concerns only sheltered modes
         report = [int(m) for m in re.findall(r"(?:report|update|result|outcome)[^.]*?\bminute (\d{1,2})\b", text, re.I)]
         report = [m for m in report if m > now] or [m for m in (int(x) for x in re.findall(r"\bminute (\d{1,2})\b", text)) if m > now]
         when = min(report) if report else observation.get("handoff_minute", 28) - 10
@@ -2670,10 +2766,13 @@ class LateSalesController(_Controller):
         for hold in observation["holds"]:
             if hold.get("status") != "held" or hold.get("option_id") == booking.get("option_id"):
                 continue
-            if not now + 4 < hold["expires_at"] <= now + 6:
-                continue  # either too late anyway, or the ordinary sequence still fits
             offer = self.offers.get(hold["option_id"])
             if offer is None or self.purchase_plan(observation, offer, booking, weather=scenario, at=now) is None:
+                continue
+            later = self.purchase_plan(observation, offer, booking, weather=scenario, at=now + 2)
+            if later is not None and not (FAST_RECOVERY_ALWAYS and now + 4 < hold["expires_at"] <= now + 6):
+                continue  # the ordinary sequence still fits: hold expiry, refund window and spending window all allow it
+            if later is not None and not FAST_RECOVERY_ALWAYS:
                 continue
             if delay is None and self.purchase_plan(observation, offer, booking, weather=dict(self.facts["weather"]), at=now) is None:
                 continue  # the size of the delay is unknown and the switch is not safe without it
@@ -2682,6 +2781,74 @@ class LateSalesController(_Controller):
             self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], result=_copy.deepcopy(rows_out[-1])))
             self.skip_search_once = True
             return
+
+    def warning_hedge(self):
+        """A new or replaced forecast arrives after an exposed ticket is booked, and sheltered backups go off sale before
+        the usual sequence refresh (2) -> interpretation -> hold could complete. Hold the best sheltered backup in the
+        same batch as the source reads; an unneeded hold only keeps its deposit, a missing one loses the arrival."""
+        observation = self.world.observe()
+        if observation.get("difficulty") != "forecast" or self.program is None:
+            return
+        if any(n.get("kind") == "weather_update" for n in observation.get("notices", [])):
+            return
+        booking = self.active(observation)
+        if booking is None or not booking.get("weather_exposed"):
+            return
+        now = observation["virtual_minute"]
+        changed = [source for source in observation["source_catalog"]
+                   if re.search(r"weather|forecast|outlook", source["id"], re.I)
+                   and (source["id"] not in self.documents or self.documents[source["id"]]["version"] != source["version"])]
+        fresh = [n for n in observation.get("notices", []) if n.get("kind") == "forecast_update"]
+        if not changed or not fresh:
+            return
+        if any(hold.get("status") == "held" and hold.get("option_id") != booking.get("option_id")
+               and hold.get("expires_at", 0) > now + 2 for hold in observation["holds"]):
+            return
+        mode = booking.get("mode")
+        rows = []
+        for offer in self.candidates(observation):
+            if not self.weather_robust(offer) or offer["id"] == booking.get("option_id"):
+                continue
+            if not now + 1 < offer["expires_at"] <= now + 4:
+                continue  # still on sale after the normal refresh: the planner decides with the new forecast
+            fee = offer.get("hold_fee_usd", 0)
+            imagined = _copy.deepcopy(observation)
+            imagined["net_transport_spend_usd"] += fee
+            imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
+            imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=now + 1,
+                                          expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
+            covered = 0
+            first = None
+            for delay in (0, 40, 90, SEVERE_DELAY):
+                scenario = dict(self.facts["weather"])
+                if mode in scenario:
+                    scenario[mode] = max(scenario[mode], delay)
+                imagined["virtual_minute"] = now + 6
+                try:
+                    plan = self.purchase_plan(imagined, offer, booking, weather=scenario, at=now + 6)
+                except Exception:
+                    plan = None
+                if plan is not None:
+                    covered += 1
+                    first = first or plan
+            if first is None:
+                continue
+            try:
+                context = self.context(observation, offer, at=now + 1)
+                limit = self.number(self.program["budget_limit"], context)
+            except Exception:
+                limit = None
+            if fee and (limit is None or observation["net_transport_spend_usd"] + observation["hotel_fee"] + fee > limit):
+                continue  # the deposit itself would be refused
+            rows.append((-covered, not first["preferred"], fee, offer["price"], offer))
+        if not rows:
+            return
+        rows.sort(key=lambda row: row[:4])
+        offer = rows[0][-1]
+        reads = [_action("read", id=source["id"]) for source in changed]
+        results = self.batch([_action("search")] + reads[:1] + [_action("hold", id=offer["id"])])
+        self.trace.append(dict(kind="warning_hedge", at=now, option_id=offer["id"], result=_copy.deepcopy(results[-1])))
+        self.skip_search_once = True
 
     def first_service_rush(self):
         """True when buying now still meets the first-service deadline but a two-minute refresh first would not."""
@@ -2729,8 +2896,8 @@ class LateSalesController(_Controller):
             try:
                 context = self.context(observation, booking, booking, at=cancel_at)
                 retained = self.number(expression, context)
-                deposit = held.get("deposit_paid_usd", held.get("hold_fee_usd", 0)) if held else 0
                 fee = 0 if held else offer.get("hold_fee_usd", 0)
+                deposit = held.get("deposit_paid_usd", held.get("hold_fee_usd", 0)) if held else fee  # credited at confirmation
                 state = self.projected_state(observation, added_deposit=fee, booking=booking, retained=retained or 0, at=cancel_at + 2)
                 expense = state["net_spend"] + offer["price"] - deposit + observation["hotel_fee"]
                 limit = self.number(self.program["budget_limit"], self.context(
@@ -2844,7 +3011,7 @@ class LateSalesController(_Controller):
             imagined["net_transport_spend_usd"] += fee
             imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
             imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=now + 1,
-                                          expires_at=observation["horizon"], deposit_paid_usd=fee, status="held"))
+                                          expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
             return imagined
         current = next((b for b in observation["bookings"] if b.get("kind") == "transport" and b.get("status") == "confirmed"
                         and b.get("id") != "original-outbound"), None)
@@ -2854,7 +3021,9 @@ class LateSalesController(_Controller):
                 continue
             held = any(hold["status"] == "held" and hold["option_id"] == offer["id"] and hold["expires_at"] > when + 4
                        for hold in observation["holds"])
-            for delay in delays:
+            first = None
+            covered = 0
+            for delay in (sorted(delays) if NOTICE_HOLD_COVERAGE else delays):
                 scenario = dict(self.facts["weather"], **{row["mode"]: delay for row in rows if row["mode"]})
                 scenario.update({row["mode"]: delay for row in rows})
                 try:
@@ -2863,13 +3032,20 @@ class LateSalesController(_Controller):
                 except Exception:
                     plan = None
                 if plan is not None:
-                    good.append((offer["expires_at"] > when + 1, not plan["preferred"], offer.get("hold_fee_usd", 0),
-                                 plan["expense"], offer, held))
-                    break
+                    covered += 1
+                    if first is None:
+                        first = plan
+                    if not NOTICE_HOLD_COVERAGE:
+                        break
+            if first is not None:
+                # A hold that works for the announced estimate and a severe outcome beats one that only works when the
+                # severe outcome waives the old ticket's charge (its expense then looks lower).
+                good.append((offer["expires_at"] > when + 1, -covered if NOTICE_HOLD_COVERAGE else 0, not first["preferred"],
+                             offer.get("hold_fee_usd", 0), first["expense"], offer, held))
         if not good:
             return False
-        good.sort(key=lambda row: row[:4])
-        _, _, fee, _, offer, held = good[0]
+        good.sort(key=lambda row: row[:5])
+        _, _, _, fee, _, offer, held = good[0]
         if PLACEHOLDER_BOOKING and observation.get("booking_deadline") is not None and now + 4 >= observation["booking_deadline"]:
             self.placeholder(observation)
         if held or offer["expires_at"] > when + 1:
@@ -2917,6 +3093,27 @@ class LateSalesController(_Controller):
         if type(extra) in (int, float):
             result["meeting_arrival"] = result["arrival_minute"] + max(extra, self.facts["transfer"][result["mode"]])
         return result
+
+    def hold_duration(self):
+        """Minutes a hold stays confirmable: measured from a hold we placed, else stated in a source, else 16."""
+        for hold in self.world.observe().get("holds", []):
+            if type(hold.get("held_at")) is int and type(hold.get("expires_at")) is int:
+                span = hold["expires_at"] - hold["held_at"]
+                if 4 <= span <= 40:
+                    return span
+        for doc in self.documents.values():
+            found = re.search(r"\bholds?\b[^.]{0,80}?\b(\d{1,2})\s*(?:-\s*)?minutes?|\b(\d{1,2})[- ]minute holds?\b",
+                              doc.get("text", ""), re.I)
+            if found and 4 <= int(found[1] or found[2]) <= 40:
+                return int(found[1] or found[2])
+        return 16
+
+    def anticipated_expiry(self, observation):
+        """A hold placed now expires hold_duration later, not at the horizon: hedges that relied on a never-expiring
+        hold predicted switches that the expiry blocked (TA replays)."""
+        if not REALISTIC_HOLD_EXPIRY:
+            return observation["horizon"]
+        return min(self.world.now + 1 + self.hold_duration(), observation["horizon"])
 
     def pending_forecast_modes(self):
         return {row.get("mode") for row in (self.facts.get("forecasts") or [])
@@ -2991,7 +3188,7 @@ class LateSalesController(_Controller):
                         imagined["net_transport_spend_usd"] += fee
                         imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
                         imagined["holds"].append(dict(candidate, id="anticipated-hold", option_id=candidate["id"], held_at=now + 1,
-                                                      expires_at=observation["horizon"], deposit_paid_usd=fee, status="held"))
+                                                      expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
                         scenario = dict(self.facts["weather"], **{offer["mode"]: delay})
                         return self.purchase_plan(imagined, candidate, booking_like, weather=scenario, at=when) is not None
                     return all(any(backs_up(candidate, delay) for candidate in self.candidates(observation))
@@ -3230,7 +3427,7 @@ class LateSalesController(_Controller):
             imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
             imagined["bookings"] = list(imagined["bookings"]) + [booking]
             imagined["holds"] = list(imagined["holds"]) + [dict(candidate, id="anticipated-hold", option_id=candidate["id"],
-                                held_at=now + 1, expires_at=observation["horizon"], deposit_paid_usd=fee, status="held")]
+                                held_at=now + 1, expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held")]
             try:
                 backup = self.purchase_plan(imagined, candidate, booking, weather=worst, at=when)
             except Exception:
@@ -3270,7 +3467,23 @@ class LateSalesController(_Controller):
                 self.refused_consents = getattr(self, "refused_consents", set()) | {self.facts.get("consent")}
             elif "spending limit" in error:
                 price = plan["option"]["price"]
-                self.refused_ids |= {identifier for identifier, offer in self.offers.items() if offer["price"] >= price}
+                if REFUSAL_BY_LIMIT:
+                    # Our reading of the limit was too high for this offer; offers no cheaper whose limit we read as no
+                    # higher fail too, but a ticket with a higher conditional limit (carrier, mode) is still worth a try.
+                    observation = self.world.observe()
+                    def our_limit(offer):
+                        try:
+                            return self.number(self.program["budget_limit"], self.context(observation, offer, booking))
+                        except Exception:
+                            return None
+                    base = our_limit(plan["option"])
+                    self.refused_ids.add(plan["option"]["id"])
+                    for identifier, offer in self.offers.items():
+                        mine = our_limit(offer)
+                        if offer["price"] >= price and (base is None or mine is None or mine <= base):
+                            self.refused_ids.add(identifier)
+                else:
+                    self.refused_ids |= {identifier for identifier, offer in self.offers.items() if offer["price"] >= price}
         return done
 
     def buy_last_resort(self, plan):
@@ -3317,7 +3530,7 @@ class LateSalesController(_Controller):
             deadline = observation.get("booking_deadline")
             # Only when claim (2) + hold (1) + confirm (2) in sequence would miss the first-service deadline.
             if (self.active(observation) is None and deadline is not None
-                    and observation["virtual_minute"] + 5 > deadline
+                    and observation["virtual_minute"] + (8 if RETRY_ROOM_CLAIM else 5) > deadline
                     and not self.waiver_deadline_near(observation["virtual_minute"] + 6)):
                 self.pending_claim = dict(arguments)
                 return {"ok": True, "deferred": True}
@@ -3438,7 +3651,7 @@ class LateSalesController(_Controller):
             imagined["net_transport_spend_usd"] += fee
             imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
             imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=self.world.now + 1,
-                                          expires_at=observation["horizon"], deposit_paid_usd=fee, status="held"))
+                                          expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
             return imagined
 
         uncovered = []  # announced scenarios that neither the booking nor a live hold covers
@@ -3534,7 +3747,19 @@ def run_late_sales_hybrid(world, api, config, route_fn):
         previous_refunds = (payload.get("previous") or {}).get("refund_terms", {})
         if set(previous_refunds) != {offer["id"] for offer in payload["offers"]} and "transport" not in domains:
             domains.append("transport")
-        result = _compile_contract(payload, api, config, domains, traces)
+        try:
+            result = _compile_contract(payload, api, config, domains, traces)
+        except Exception as error:
+            previous = payload.get("previous")
+            if not CARRY_FORWARD_ON_FAILURE or not isinstance(previous, dict):
+                raise
+            # an update interpretation failed (e.g. a truncated reply): keep every verified term and finish the episode
+            result = _copy.deepcopy(previous)
+            terms = result.setdefault("refund_terms", {})
+            for offer in payload.get("offers", []):
+                terms.setdefault(offer["id"], None)
+            traces.append(dict(kind="carry_forward", at=observation.get("virtual_minute"), error=type(error).__name__,
+                               detail=str(error)[:200]))
         if NORMALIZE_MODES and isinstance(result, dict):
             try:
                 for key in ("budget_limit", "arrival_deadline"):
