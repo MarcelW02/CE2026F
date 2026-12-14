@@ -176,6 +176,67 @@ def resolve_unresolved_forecast(payload, previous_packet):
     }
 
 
+MEASURED_REPORTS = True  # an operating report the text readers miss: read the delays from the exposed tickets' arrival shift
+
+
+def measured_report_delays(payload, previous_packet, event):
+    """The world moves every exposed ticket of a delayed mode by the realized delay. For an operating report (not a
+    revised warning) compare this search with the previous one: {mode: delay} for every mode whose forecast was due by
+    now, or None when a due mode cannot be measured or the shifts disagree."""
+    text = event.get("text", "")
+    if not re.search(r"\b(?:report|confirm\w*|observ\w*|actual\w*|running|run late|lift\w*|resolv\w*|did not|has not)\b", text, re.I):
+        return None
+    if re.search(r"\b(?:may|might|could|expected|estimate\w*|warning|risk|chance|possible|likely)\b", text, re.I):
+        return None
+    before = {offer["id"]: offer for offer in previous_packet.get("offers", [])}
+    shifts = {}
+    for offer in payload.get("offers", []):
+        old = before.get(offer["id"])
+        if not old or not offer.get("weather_exposed") or offer.get("mode") not in ("flight", "train", "coach"):
+            continue
+        if type(old.get("arrival_minute")) is not int or type(offer.get("arrival_minute")) is not int:
+            continue
+        shifts.setdefault(offer["mode"], set()).add(offer["arrival_minute"] - old["arrival_minute"])
+    previous_weather = (payload.get("previous") or {}).get("facts", {}).get("weather", {})
+    due = {row.get("mode") for row in (payload.get("previous") or {}).get("facts", {}).get("forecasts", [])
+           if type(row.get("at")) in (int, float) and row["at"] <= event.get("at", 0)}
+    due |= {mode for mode, values in shifts.items() if values != {0}}
+    delays = {}
+    for mode in due:
+        values = shifts.get(mode)
+        if mode not in ("flight", "train", "coach") or not values or len(values) != 1:
+            return None
+        delays[mode] = max(0, previous_weather.get(mode, 0) + values.pop())
+    return delays or None
+
+
+NORMALIZE_MODES = True  # 'rail'/'bus'/'air' compared with a mode inside a compiled rule mean train/coach/flight
+
+
+def normalize_modes(node):
+    """A regular (native) answer wrote item.mode == 'rail': no ticket matches, so CHEAPEST fell to its default and the
+    first confirmation was refused. Map mode synonyms wherever a .mode variable is compared with a literal."""
+    if isinstance(node, list):
+        return [normalize_modes(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: normalize_modes(value) for key, value in node.items()}
+    def is_mode(side):
+        return isinstance(side, dict) and str(side.get("var", "")).endswith(".mode")
+    def fix(value):
+        if isinstance(value, str):
+            return MODE_SYNONYMS.get(value.lower(), value.lower() if value.lower() in MODES else value)
+        if isinstance(value, list):
+            return [fix(item) for item in value]
+        return value
+    if node.get("op") in ("eq", "ne", "in") and (is_mode(node.get("left")) or is_mode(node.get("right"))):
+        if is_mode(node.get("left")):
+            node["right"] = fix(node.get("right"))
+        else:
+            node["left"] = fix(node.get("left"))
+    return node
+
+
 def resolve_observed_weather(payload, previous_packet):
     if previous_packet is None or not payload.get("previous"):
         return None
@@ -227,6 +288,8 @@ def resolve_observed_weather(payload, previous_packet):
         delays = {mode: int(delay)}
     else:
         delays = tolerant_observed_modes(forecast["text"], event["text"])
+        if not delays and MEASURED_REPORTS:
+            delays = measured_report_delays(payload, previous_packet, event)
         if not delays:
             return None
     facts = deepcopy(previous["facts"])
@@ -1554,7 +1617,12 @@ TYPED_INTRO = (
     "Ceilings are TOTAL spending (retained charges and hotel fee included). delay[m] is a delay that has actually been "
     "observed, never a forecast or warning. Refund terms are the dollars the provider RETAINS (full refund = 0; R0 = "
     "cancellation forbidden). Amendments change only what they state; keep every other condition. "
-    "A stated arrival time is already the client deadline: never add the transfer minutes to it or subtract them from it (the planner adds them to each ticket)."
+    "A stated arrival time is already the client deadline: never add the transfer minutes to it or subtract them from it (the planner adds them to each ticket). "
+    "Retained cancellation charges, deposits and the hotel fee already count toward every ceiling: a clause that only says so "
+    "needs no extra term. A comparison or reference fare is CHEAPEST(filters; default) with its eligibility filters "
+    "(mode=train, stepfree, carrier != Aster, arrival <= 10:45); 'plus a premium, up to a cap' is min(cap, CHEAPEST(...) + premium); "
+    "'after the hotel fee is waived' is hotelfee = 0; 'only for train replacements after the disruption is confirmed' is "
+    "X1 | 11:30 IF mode=train AND delay[flight] > 0 | ELSE 11:00."
     " If no single form fits (three or more outcomes, a carrier rule, and/or conditions, or one condition inside another), write the "
     "rule list X1: `X1 | value IF condition | value IF condition | ELSE value`. Rules are tried in order and the first whose "
     "condition holds applies, so write a rule that the document says has priority over another BEFORE it (documents often list the weaker rule first and then say 'this rule has priority over the previous one'), and write a nested condition as one rule with AND. Values are numbers, "
@@ -1680,7 +1748,7 @@ def undo_transfer_shift(scoped, key, answer):
     return re.sub(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)", fix, answer)
 
 
-FOREIGN_CLOCK_CHECK = True  # an arrival answer with a time its source never states gets the typed retry once
+FOREIGN_CLOCK_CHECK = False  # an arrival answer with a time its source never states gets the typed retry once
 
 
 def foreign_clocks(scoped, answer):
@@ -2419,6 +2487,9 @@ AMENDMENT_SLACK_FIRST = True      # reactive case: an announced later update ten
 REMEMBER_NOTICE_TIMES = True     # keep an announced notice minute even if a later source version no longer lists it
 WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyond the announced estimate
 HEDGE_CHECK_RECOVERY = True       # a first exposed ticket must also be replaceable after the delay under its own refund terms
+SWITCH_AUDIT = True               # trace only: retained fee, spend, limit and arrival of every switch when the booking fails
+ROBUST_FIRST_ALWAYS = True        # forecast pending: a sheltered first ticket unless the exposed one survives the delay
+SHELTER_UNPROTECTED_FIRST = True  # forecast pending and no exposed first ticket is protected: book a sheltered one
 HEDGE_AFFORDABLE_FIRST = True    # with a pending forecast, pick the exposed first ticket so that the backup hold stays affordable under the current ceiling
 PARALLEL_REBOOK = True          # hold the replacement and cancel the old ticket in one batch when that saves a refund
 SEVERE_DELAY = 240
@@ -2637,10 +2708,55 @@ class LateSalesController(_Controller):
         # so plans are made as after the claim (the revised plan after the hold uses the actual claim result).
         return dict(observation, hotel_fee=0) if getattr(self, "pending_claim", None) else observation
 
+    def switch_audit(self, observation, booking):
+        """Trace only (TA request): when the booking no longer qualifies, log for each live hold and each offer on sale the
+        expected retained fee, the spend after cancellation, the spending limit and the arrival at the confirmation."""
+        now = observation["virtual_minute"]
+        key = (now, booking["id"])
+        if getattr(self, "_audited", None) == key:
+            return
+        self._audited = key
+        rows = []
+        expression = (self.booked_programs[booking["id"]] if booking["id"] in self.booked_programs
+                      else self.program["refund_terms"].get(booking["option_id"]))
+        for offer in self.candidates(observation):
+            if offer["id"] == booking["option_id"]:
+                continue
+            held = next((h for h in observation["holds"] if h["status"] == "held" and h["option_id"] == offer["id"]), None)
+            cancel_at = now + (2 if held else 3)
+            row = dict(option=offer["id"], mode=offer.get("mode"), held=bool(held),
+                       hold_expires=held and held["expires_at"], sale_ends=offer.get("expires_at"))
+            try:
+                context = self.context(observation, booking, booking, at=cancel_at)
+                retained = self.number(expression, context)
+                deposit = held.get("deposit_paid_usd", held.get("hold_fee_usd", 0)) if held else 0
+                fee = 0 if held else offer.get("hold_fee_usd", 0)
+                state = self.projected_state(observation, added_deposit=fee, booking=booking, retained=retained or 0, at=cancel_at + 2)
+                expense = state["net_spend"] + offer["price"] - deposit + observation["hotel_fee"]
+                limit = self.number(self.program["budget_limit"], self.context(
+                    observation, dict(offer, **(held or {})), at=cancel_at + 2, state_changes=state))
+                arrival = self.offer_facts(offer)["meeting_arrival"]
+                deadline = self.number(self.program["arrival_deadline"], self.context(observation, offer, at=cancel_at + 2))
+                row.update(retained=retained, spend_after_cancel=state["net_spend"], expense=expense, limit=limit,
+                           meeting_arrival=arrival, deadline=deadline, commit_at=cancel_at + 2,
+                           planned=self.purchase_plan(observation, offer, booking) is not None)
+            except Exception as error:
+                row["error"] = type(error).__name__
+            rows.append(row)
+        mine = self.offer_facts(booking)
+        self.trace.append(dict(kind="switch_audit", at=now, booking=booking["option_id"], booking_arrival=mine.get("meeting_arrival"),
+                               weather=_copy.deepcopy(self.facts.get("weather")), options=rows))
+
     def choose_plan(self, observation, booking):
         if self.program is not None:
             self.use_untried_consent()
         observation = self.planning_view(observation)
+        if SWITCH_AUDIT and booking is not None and self.program is not None:
+            try:
+                if not self.keep_valid(observation, booking):
+                    self.switch_audit(observation, booking)
+            except Exception:
+                pass
         plan = self.ordered_plan(observation, booking)
         if plan is None and booking is not None and self.program is not None and WAIT_FOR_NOTICE_HOLD:
             try:
@@ -2923,11 +3039,28 @@ class LateSalesController(_Controller):
                     return True
                 except Exception:
                     return False
+            if (ROBUST_FIRST_ALWAYS and not self.weather_robust(plans[0]["option"]) and not survives(plans[0])
+                    and self.pending_forecast_modes()):
+                # The official Forecast cases often make the later switch impossible (spending check, hold expiry):
+                # a sheltered first ticket is the only protection that does not depend on our reading of those rules.
+                for plan in plans[1:]:
+                    if self.weather_robust(plan["option"]) and not plan.get("last_resort"):
+                        self.trace.append(dict(kind="robust_first", at=self.world.now, instead_of=plans[0]["option"]["id"],
+                                               chosen=plan["option"]["id"]))
+                        return plan
             if not survives(plans[0]) and not recoverable(plans[0]) and not hedged(plans[0]):
                 for plan in plans[1:]:
                     if (plan["preferred"] == plans[0]["preferred"] and not self.weather_robust(plan["option"])
                             and not plan.get("last_resort") and hedged(plan)):
                         return plan
+                if SHELTER_UNPROTECTED_FIRST:
+                    # No exposed choice survives, can be replaced after the report, or can be hedged: a missed arrival
+                    # (40) outweighs the preferred mode (a quarter of the requests), so take the best sheltered ticket.
+                    for plan in plans[1:]:
+                        if self.weather_robust(plan["option"]) and not plan.get("last_resort"):
+                            self.trace.append(dict(kind="shelter_first", at=self.world.now, instead_of=plans[0]["option"]["id"],
+                                                   chosen=plan["option"]["id"]))
+                            return plan
         return plans[0] if plans else None
 
     def amendment_score(self, observation, plan):
@@ -3402,6 +3535,15 @@ def run_late_sales_hybrid(world, api, config, route_fn):
         if set(previous_refunds) != {offer["id"] for offer in payload["offers"]} and "transport" not in domains:
             domains.append("transport")
         result = _compile_contract(payload, api, config, domains, traces)
+        if NORMALIZE_MODES and isinstance(result, dict):
+            try:
+                for key in ("budget_limit", "arrival_deadline"):
+                    if key in result:
+                        result[key] = normalize_modes(result[key])
+                if isinstance(result.get("refund_terms"), dict):
+                    result["refund_terms"] = {k: normalize_modes(v) for k, v in result["refund_terms"].items()}
+            except Exception:
+                pass
         seen_versions.update({source["id"]: source["version"] for source in payload["documents"]})
         memory.update(investigated=True, revision=observation["revision"], investigated_at=observation["virtual_minute"])
         return result
