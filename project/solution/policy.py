@@ -2551,7 +2551,7 @@ REMEMBER_NOTICE_TIMES = True     # keep an announced notice minute even if a lat
 WORSE_THAN_FORECAST = True      # also prepare a backup for an actual delay beyond the announced estimate
 HEDGE_CHECK_RECOVERY = True       # a first exposed ticket must also be replaceable after the delay under its own refund terms
 SWITCH_AUDIT = True               # trace only: retained fee, spend, limit and arrival of every switch when the booking fails
-ROBUST_FIRST_ALWAYS = False        # forecast pending: a sheltered first ticket unless the exposed one survives the delay
+ROBUST_FIRST_ALWAYS = False       # forecast pending: a sheltered first ticket unless the exposed one survives the delay
 SHELTER_UNPROTECTED_FIRST = True  # forecast pending and no exposed first ticket is protected: book a sheltered one
 HEDGE_AFFORDABLE_FIRST = True    # with a pending forecast, pick the exposed first ticket so that the backup hold stays affordable under the current ceiling
 PARALLEL_REBOOK = True          # hold the replacement and cancel the old ticket in one batch when that saves a refund
@@ -2568,6 +2568,8 @@ KEEP_REFUSALS = True          # spending refusals stay in force across notices t
 RETRY_ROOM_CLAIM = False      # claim in parallel also when the sequence leaves no room to retry a refused first confirmation
 OBSERVED_WEATHER = True     # realized delays measured from exposed tickets' arrival shifts override the model's reading
 FAST_RECOVERY_ALWAYS = False  # True: also when the ordinary sequence fits (only the hold-expiry case otherwise)
+SHORT_BACKUP_HOLD = True    # a backup whose hold expires 3-4 minutes after the report still covers it: the one-batch switch confirms it
+ONE_BATCH_SWITCH = True     # live backup expiring within 4 minutes of a delay report: cancel and confirm in one batch
 FAST_RECOVERY = True        # a confirmed delay with a backup hold about to expire: cancel together with the source reads
 
 
@@ -2767,6 +2769,9 @@ class LateSalesController(_Controller):
             if hold.get("status") != "held" or hold.get("option_id") == booking.get("option_id"):
                 continue
             offer = self.offers.get(hold["option_id"])
+            if (ONE_BATCH_SWITCH and offer is not None and now + 2 < hold["expires_at"] <= now + 4
+                    and self.one_batch_switch(observation, booking, hold, offer, scenario, delay, now)):
+                return
             if offer is None or self.purchase_plan(observation, offer, booking, weather=scenario, at=now) is None:
                 continue
             later = self.purchase_plan(observation, offer, booking, weather=scenario, at=now + 2)
@@ -2781,6 +2786,51 @@ class LateSalesController(_Controller):
             self.trace.append(dict(kind="fast_recovery", at=now, hold=hold["id"], result=_copy.deepcopy(rows_out[-1])))
             self.skip_search_once = True
             return
+
+    def one_batch_switch(self, observation, booking, hold, offer, scenario, delay, now):
+        """The live backup hold expires before cancel (2) -> confirm (2) could finish, but after now + 2. Cancel and
+        confirm in one batch: both start now, the cancel completes first (input order at a tie), the confirmation two
+        minutes later than now, while the hold is still live (TA: live backup unused after a delay report). The switch is
+        checked exactly as an ordinary one (spending, refund at cancel time, arrival), only without the expiry margin."""
+        relaxed = _copy.deepcopy(observation)
+        for row in relaxed["holds"]:
+            if row.get("id") == hold["id"]:
+                row["expires_at"] = relaxed["horizon"]
+        if self.purchase_plan(relaxed, offer, booking, weather=scenario, at=now) is None:
+            return False
+        if delay is None and self.purchase_plan(relaxed, offer, booking, weather=dict(self.facts["weather"]), at=now) is None:
+            return False
+        if offer.get("mode") != self.facts.get("preferred"):
+            # The ordinary sequence (refresh, then cancel and buy) keeps the preferred mode when one still fits after it.
+            for other in self.candidates(observation):
+                if other["id"] in (offer["id"], booking.get("option_id")) or other.get("mode") != self.facts.get("preferred"):
+                    continue
+                try:
+                    if self.purchase_plan(observation, other, booking, weather=scenario, at=now + 2) is not None:
+                        return False
+                except Exception:
+                    return False
+        self.serial += 1
+        key = "contract-booking-" + str(self.serial)
+        rows_out = self.batch([_action("search"),
+                               _action("cancel", id=booking["id"], code=self.facts["consent"]),
+                               _action("confirm", id=hold["id"], code=self.facts["consent"], key=key)])
+        self.skip_search_once = True
+        confirm_row = rows_out[-1] if rows_out else {}
+        receipt = self.call("status", key=key)
+        booked = receipt.get("booking")
+        self.trace.append(dict(kind="one_batch_switch", at=now, hold=hold["id"], expires_at=hold["expires_at"],
+                               confirmed=bool(booked and booked.get("status") == "confirmed"),
+                               result=_copy.deepcopy(confirm_row)))
+        if booked and booked.get("status") == "confirmed":
+            reference = booked.get("refund_contract_source", {})
+            evidence = self.interpreted_documents.get(reference.get("id"))
+            matches = evidence is not None and evidence["version"] == reference.get("version")
+            self.booked_programs[booked["id"]] = (
+                _copy.deepcopy(self.program["refund_terms"].get(offer["id"])) if matches else None)
+            self.booked_evidence[booked["id"]] = dict(purchased_source=_copy.deepcopy(reference),
+                read_source=_copy.deepcopy(evidence), interpreted_version_matches=matches)
+        return True
 
     def warning_hedge(self):
         """A new or replaced forecast arrives after an exposed ticket is booked, and sheltered backups go off sale before
@@ -3652,15 +3702,28 @@ class LateSalesController(_Controller):
             imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
             imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=self.world.now + 1,
                                           expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
-            return imagined
+            return short_hold_relaxed(imagined, when)
+
+        def short_hold_relaxed(view, when):
+            # The one-batch switch cancels and confirms together at the report, so a hold that is still live 2 minutes
+            # after it suffices; purchase_plan itself demands 4 minutes (serial cancel, then confirm).
+            if not (SHORT_BACKUP_HOLD and ONE_BATCH_SWITCH):
+                return view
+            if not any(row.get("status") == "held" and when + 2 < row.get("expires_at", 0) <= when + 4 for row in view["holds"]):
+                return view
+            view = _copy.deepcopy(view)
+            for row in view["holds"]:
+                if row.get("status") == "held" and when + 2 < row.get("expires_at", 0) <= when + 4:
+                    row["expires_at"] = when + 5
+            return view
 
         uncovered = []  # announced scenarios that neither the booking nor a live hold covers
         for scenario, when in scenarios:
             if self.keep_valid(observation, booking, weather=scenario, at=when):
                 continue
-            if any(hold["status"] == "held" and hold["expires_at"] > when + 4
+            if any(hold["status"] == "held" and hold["expires_at"] > when + (2 if SHORT_BACKUP_HOLD and ONE_BATCH_SWITCH else 4)
                    and (candidate := self.offers.get(hold["option_id"]))
-                   and self.purchase_plan(observation, candidate, booking, weather=scenario, at=when) is not None
+                   and self.purchase_plan(short_hold_relaxed(observation, when), candidate, booking, weather=scenario, at=when) is not None
                    for hold in observation["holds"]):
                 continue
             uncovered.append((scenario, when))
@@ -3669,7 +3732,8 @@ class LateSalesController(_Controller):
             for offer in self.candidates(observation):
                 if offer["id"] == booking["option_id"]:
                     continue
-                if any(hold["option_id"] == offer["id"] and hold["status"] == "held" and hold["expires_at"] > when + 4
+                if any(hold["option_id"] == offer["id"] and hold["status"] == "held"
+                       and hold["expires_at"] > when + (2 if SHORT_BACKUP_HOLD and ONE_BATCH_SWITCH else 4)
                        for hold in observation["holds"]):
                     continue
                 if offer["expires_at"] > when + 1 or self.world.now + 1 >= offer["expires_at"]:
