@@ -2537,6 +2537,7 @@ from framework.contract_interpreter import compile_contract as _compile_contract
 SLACK_FIRST = True             # among exposed tickets with a pending forecast take the earliest arrival: price is not scored, slack covers a partial delay
 WEATHER_ROBUST_FIRST = True    # with a pending forecast, prefer a sheltered ticket within the same preference class
 BACKUP_BY_COVERAGE = True      # choose backup holds that cover the most announced scenarios first
+LATE_BACKUP_HOLD = True     # a backup held with the first ticket is held instead in the confirmation batch, at the last minute of its sale
 SEARCH_WHILE_CONFIRMING = True  # with a pending forecast, search in a free slot while a confirmation runs
 HEDGE_FIRST_BOOKING = True      # hold a sheltered backup together with an exposed first ticket when backup sales close early
 UNKNOWN_DELAY_IS_SEVERE = True  # a forecast without a single delay estimate (e.g. a range) is hedged as a severe delay
@@ -3610,15 +3611,43 @@ class LateSalesController(_Controller):
         extra = getattr(self, "extra_hold", None)
         if tool == "hold" and extra and extra != arguments.get("id"):
             self.extra_hold = None
+            closes = (self.offers.get(extra) or {}).get("expires_at")
+            if (LATE_BACKUP_HOLD and type(closes) in (int, float) and not getattr(self, "pending_claim", None)
+                    and self.world.now + 1 + 1 <= closes - 1 <= self.world.now + 1 + 2):
+                # The first ticket's hold (1) is followed by its confirmation (2). The backup's sale is still open during
+                # that confirmation, so hold it in a free slot so that it completes at the last minute of the sale:
+                # the hold then lives longer past the operating notice (TA: expired backup holds).
+                result = self.batch([_action("hold", **arguments)])[0]
+                if result.get("ok"):
+                    self.deferred_backup = (extra, closes)
+                else:
+                    self.batch([_action("hold", id=extra)])
+                return result
             results = self.batch([_action("hold", **arguments), _action("hold", id=extra)])
             self.trace.append(dict(kind="preparation", strategy="sheltered backup with the first exposed ticket",
                                    option_id=extra, result=_copy.deepcopy(results[1])))
             return results[0]
-        if (tool == "confirm" and SEARCH_WHILE_CONFIRMING and self.program is not None
+        deferred = getattr(self, "deferred_backup", None) if tool == "confirm" else None
+        if deferred is not None:
+            self.deferred_backup = None
+            if getattr(self, "pending_claim", None) or deferred[1] - 1 < self.world.now + 1:
+                self.batch([_action("hold", id=deferred[0])])  # no free slot left at the right minute: hold it now
+                deferred = None
+        if deferred is not None or (tool == "confirm" and SEARCH_WHILE_CONFIRMING and self.program is not None
                 and self.pending_forecast_modes()):
             # A confirmation takes two minutes in one of three slots. A recovery sale announced meanwhile can close
             # before the next free decision, so the same two minutes also run a search.
-            result = self.batch([_action("confirm", **arguments), _action("search")])[0]
+            if deferred is not None:
+                extra, closes = deferred
+                gap = int(closes - 2 - self.world.now)
+                actions = [_action("confirm", **arguments), _action("search")]
+                actions += ([_action("wait", minutes=gap)] if gap >= 1 else []) + [_action("hold", id=extra)]
+                rows_out = self.batch(actions)
+                self.trace.append(dict(kind="preparation", strategy="late sheltered backup during the first confirmation",
+                                       option_id=extra, result=_copy.deepcopy(rows_out[-1])))
+                result = rows_out[0]
+            else:
+                result = self.batch([_action("confirm", **arguments), _action("search")])[0]
         else:
             result = super().call(tool, **arguments)
         if tool == "confirm":
