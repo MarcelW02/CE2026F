@@ -725,6 +725,26 @@ TRAVELER_FACTS = ("preferred", "requires_step_free", "avoid_carriers")
 WEATHER_FACTS = ("weather", "forecasts")
 FACT_ORDER = (*TRAVELER_FACTS, "transfer", "waiver", *WEATHER_FACTS)
 UPDATE_KINDS = {"user_update", "forecast_update", "weather_update"}
+SALE_TIMING = True  # searches are timed to finish when an announced sale opens
+SIDE_NOTICES_TYPED = True  # transfer (transport-guide) and hotel-bulletin notices: typed asks for the changed source, not a full call
+SIDE_KINDS = {"transport_update", "document_update"}
+SELLOUT_LOCAL = True  # a sell-out notice changes no contract term: no model call, the ticket leaves the sale list at once
+_SOLD = re.compile(r"sold out|sold-out|no (?:seats|tickets|inventory|availability) (?:left|remain)|no longer (?:available|on sale|offered)|"
+                   r"fully booked|unavailable", re.I)
+
+
+def is_sellout(notice):
+    return notice.get("kind") == "sellout" or (notice.get("kind") not in UPDATE_KINDS and bool(_SOLD.search(str(notice.get("text", ""))))
+                                                and not re.search(r"spend|budget|ceiling|deadline|arriv|refund|carrier|prefer", str(notice.get("text", "")), re.I))
+
+
+def sold_out_ids(observation, offers):
+    ids = set()
+    for notice in observation.get("notices", []):
+        if is_sellout(notice):
+            text = str(notice.get("text", ""))
+            ids |= {identifier for identifier in offers if identifier in text}
+    return ids
 NOTICE_TOPICS = (
     ("budget_limit", r"\b(?:spend|allowance|ceiling|budget|USD|supplement|payment)"),
     ("arrival_deadline", r"\b(?:arriv|deadline|appointment|meeting|registration|check-in|client by)"),
@@ -925,6 +945,7 @@ def tolerant_amendment(key, text):
 FORM_SKELETONS = json.loads('{"A1":{"$":0},"A2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}}],"op":"or"},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"A3":{"else":{"$":4},"op":"if","then":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"var":"candidate.price"},"op":"gt","right":{"$":1}}},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A4":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.price"},"op":"le","right":{"$":1}}],"op":"and"}},"B1":{"$":0},"B2":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"B3":{"else":{"else":{"$":8},"op":"if","then":{"$":7},"when":{"left":{"wvar":5},"op":"ge","right":{"$":6}}},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"B4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.step_free"},"op":"eq","right":true},{"left":{"var":"candidate.meeting_arrival"},"op":"le","right":{"$":1}},{"left":{"var":"state.retained_fees"},"op":"le","right":{"$":2}}],"op":"and"}},"B5":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"B6":{"args":[{"$":0},{"args":[{"$":1},{"default":{"$":4},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"args":[{"left":{"var":"item.step_free"},"op":"eq","right":true},{"left":{"var":"item.carrier"},"op":"ne","right":{"$":2}},{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"add"}],"op":"min"},"B7":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"B8":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"args":[{"op":"exists","pool":"offers","where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}},{"left":{"var":"candidate.price"},"op":"le","right":{"args":[{"default":{"$":3},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}}},{"$":4}],"op":"add"}}],"op":"and"}},"B9":{"else":{"$":3},"op":"if","then":{"args":[{"$":2},{"var":"state.total_refunds"}],"op":"add"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R1":{"$":0},"R10":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}},{"left":{"var":"item.price"},"op":"le","right":{"$":1}}],"op":"and"}}},"R11":{"else":{"$":1},"op":"if","then":{"$":0},"when":{"op":"exists","pool":"holds","where":{"left":{"var":"item.option_id"},"op":"ne","right":{"var":"booking.option_id"}}}},"R2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"var":"booking.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"booking.weather_exposed"},"op":"eq","right":true},{"args":[{"left":{"wvar":1},"op":"ge","right":{"$":2}},{"left":{"var":"state.now"},"op":"le","right":{"$":3}}],"op":"and"}],"op":"and"}},"R3":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"state.now"},"op":"le","right":{"$":0}}},"R4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"R5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R6":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}},{"left":{"var":"item.price"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"and"}},"R7":{"else":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"left":{"wvar":3},"op":"ge","right":{"$":4}}},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R8":{"args":[{"$":0},{"args":[{"$":1},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"R9":{"else":{"$":4},"op":"if","then":{"args":[{"$":2},{"args":[{"$":3},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}}}')
 FORM_SKELETONS["B11"] = {"op": "if", "when": {"op": "and", "args": [{"op": "ge", "left": {"wvar": 0}, "right": {"$": 1}},
                          {"op": "eq", "left": {"var": "candidate.carrier"}, "right": {"$": 2}}]}, "then": {"$": 3}, "else": {"$": 4}}
+FORM_SKELETONS["A6"] = {"op": "if", "when": {"op": "ge", "left": {"wvar": 0}, "right": {"$": 1}}, "then": {"$": 2}, "else": {"$": 3}}
 FORM_SKELETONS["B10"] = {"args": [{"$": 0}, {"args": [{"$": 1}, {"default": {"$": 4}, "op": "minimum", "pool": "offers", "value": {"var": "item.price"}, "where": {"args": [{"left": {"var": "item.mode"}, "op": "eq", "right": {"$": 2}}, {"left": {"var": "item.meeting_arrival"}, "op": "le", "right": {"$": 3}}], "op": "and"}}], "op": "add"}], "op": "min"}
 
 # id: (slot names, meaning). Slots are listed in the order the values must be written.
@@ -941,6 +962,7 @@ FORMS = {
  "B9": ("mode,delay,base,else", "base + refunds credited so far if delay[mode]>=delay else else"),
  "B11": ("mode,delay,carrier,then,else", "then only for a ticket by carrier once delay[mode]>=delay (a confirmed delay without a size is 1); every other ticket, and before that, else"),
  "A1": ("clock", "flat arrival time"),
+ "A6": ("mode,delay,later,normal", "later for EVERY ticket (any mode) once delay[mode]>=delay; else normal"),
  "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
  "A3": ("mode,price,above,atmost,other", "THREE deadlines: mode tickets get above if fare>price else atmost; every other mode: other"),
  "A4": ("mode,then,else", "one mode has its own deadline (then, e.g. an earlier coach cutoff); every other mode uses else"),
@@ -1886,6 +1908,65 @@ def typed_repair(api, settings, instructions, scoped, full, label, result, faile
     return failed_keys, failed_offers
 
 
+def atom_check(api, settings, instructions, scoped, full, label, reply, result, errors):
+    """Compare each compiled rule with the conditions its source states; re-ask once for the rules that drop or add one.
+    A repaired rule replaces the first one only when it compiles and its own check finds fewer problems."""
+    flagged, lines = {}, []
+    for key in ("budget_limit", "arrival_deadline"):
+        if key in result and key not in errors:
+            problems = atom_mismatch(scoped, key, result[key])
+            if problems:
+                flagged[key] = problems
+                lines.append("- %s: `%s` -> %s" % (key, str(reply.get(key))[:300], "; ".join(problems[:3])))
+    terms = {}
+    for group in reply.get("refund_groups") or []:
+        if isinstance(group, dict):
+            for identifier in group.get("offer_ids") or []:
+                terms[identifier] = group.get("term")
+    flagged_offers = []
+    for group in result.get("refund_groups", []):
+        ids = group["offer_ids"]
+        problems = atom_mismatch(scoped, "refund", group["retained"], ids[0]) if ids else []
+        if problems:
+            flagged_offers += ids
+            lines.append("- refund term for %s: `%s` -> %s" % (", ".join(ids), str(terms.get(ids[0]))[:300], "; ".join(problems[:3])))
+    if not lines:
+        return
+    if os.environ.get("ATOMDBG"):
+        open(os.environ["ATOMDBG"], "a").write("ATOMCHECK %s %s\n" % (label.get("case_id") if isinstance(label, dict) else label, " || ".join(lines)[:600]))
+    hint = ("\n\nCHECK AGAINST THE SOURCE: your previous answer does not match the conditions its source states:\n" + "\n".join(lines) +
+            "\nWrite each of these rules again with exactly the conditions the source states, no more and no fewer. If no form "
+            "has exactly those conditions, write X1. A delay condition alone applies to every ticket (A6 for a deadline).")
+    keys = [key for key in flagged]
+    if flagged_offers:
+        keys.append("refund_groups")
+    narrow = dict(scoped, offers=[offer for offer in scoped.get("offers", []) if offer["id"] in flagged_offers] or scoped.get("offers", []))
+    again = typed_response(api, settings, instructions, narrow, keys, [], full, label, repairing=True, hint=hint)
+    if not again:
+        return
+    failed = again.get("_failed", {"keys": [], "offers": []})
+    for key, problems in flagged.items():
+        if key in again and key not in failed["keys"] and len(atom_mismatch(scoped, key, again[key])) < len(problems):
+            result[key] = again[key]
+    if flagged_offers and again.get("refund_groups"):
+        fixed = {}
+        for group in again["refund_groups"]:
+            ids = [i for i in group["offer_ids"] if i in flagged_offers and i not in failed["offers"]]
+            if ids and len(atom_mismatch(scoped, "refund", group["retained"], ids[0])) < len(
+                    atom_mismatch(scoped, "refund", next(g["retained"] for g in result["refund_groups"] if ids[0] in g["offer_ids"]), ids[0])):
+                for i in ids:
+                    fixed[i] = group["retained"]
+        if fixed:
+            kept = []
+            for group in result["refund_groups"]:
+                rest = [i for i in group["offer_ids"] if i not in fixed]
+                if rest:
+                    kept.append(dict(group, offer_ids=rest))
+            for i, term in fixed.items():
+                kept.append({"offer_ids": [i], "retained": term})
+            result["refund_groups"] = kept
+
+
 def typed_schema(expression_keys, fact_keys, full):
     properties = {}
     for key in ("budget_limit", "arrival_deadline"):
@@ -1934,6 +2015,118 @@ def without_overridden(text):
                 continue
         keep.append(sentence)
     return " ".join(keep)
+
+
+# ---- source/answer condition check (replay of recorded answers: the model squeezes a rule into a nearby form and drops
+# or adds a condition; checked locally, one targeted repair only when it fires) ----
+ATOM_CHECK = True
+ATOM_MODE_DROP = True
+MODE_WORDS = {"flight": r"flights?|air|plane", "train": r"trains?|rail", "coach": r"coach(?:es)?|bus(?:es)?"}
+
+def source_text(scoped, key, offer_id=None):
+    docs = scoped.get("documents", []) or []
+    if key in ("budget_limit", "arrival_deadline"):
+        src = (((scoped.get("observation") or {}).get("operational_sources") or {}).get(key) or {}).get("id")
+        texts = [d.get("text", "") for d in docs if isinstance(d, dict) and d.get("id") == src]
+        return texts[-1] if texts else None
+    offer = next((o for o in scoped.get("offers", []) if isinstance(o, dict) and o.get("id") == offer_id), None)
+    src = ((offer or {}).get("refund_contract_source") or {}).get("id")
+    texts = [d.get("text", "") for d in docs if isinstance(d, dict) and (d.get("id") == src or (not src and "fare" in str(d.get("id"))))]
+    if not texts:
+        return None
+    text = texts[-1]
+    ticket_lines = [re.match(r"^\s*Tickets?\s+(.+?):\s*(.*)$", line) for line in text.split("\n")]
+    ticket_lines = [m for m in ticket_lines if m]
+    for m in ticket_lines:
+        if str(offer_id) in re.split(r"[\s,]+", m[1]):
+            return m[2]
+    if ticket_lines:
+        return None
+    return text
+
+def expr_atoms(expr):
+    vars_, consts = set(), set()
+    def go(x, parent=None):
+        if isinstance(x, dict):
+            if "var" in x:
+                vars_.add(x["var"])
+            for k, v in x.items():
+                go(v, x)
+        elif isinstance(x, list):
+            for v in x:
+                go(v, parent)
+        elif isinstance(x, str):
+            consts.add(x)
+    go(expr)
+    return vars_, consts
+
+def atom_mismatch(scoped, key, expr, offer_id=None):
+    """Conditions the source states that the compiled rule drops, or conditions it adds; [] when they agree."""
+    text = source_text(scoped, key, offer_id)
+    if not text or not isinstance(expr, (dict, list)):
+        return []
+    low = text.lower()
+    vars_, consts = expr_atoms(expr)
+    carriers = {o.get("carrier") for o in scoped.get("offers", []) if isinstance(o, dict) and o.get("carrier")}
+    problems = []
+    step_src = bool(re.search(r"step[- ]?free|accessible|wheelchair|no stairs|without stairs", low))
+    step_expr = any(v.endswith("step_free") for v in vars_)
+    if step_src and not step_expr:
+        problems.append("the source has a step-free condition that the answer drops")
+    if step_expr and not step_src:
+        problems.append("the answer adds a step-free condition the source does not state")
+    sentences = re.split(r"(?<=[.;!?])\s+", low)
+    for carrier in carriers:
+        pattern = r"\b%s\b" % re.escape(carrier.lower())
+        excluded = r"(?:exclud\w*|avoid\w*|banned|no longer|do not use|don't use|not book)[^.;]{0,40}%s|%s[^.;]{0,30}\b(?:is |are )?(?:excluded|banned|not allowed|avoided)" % (pattern, pattern)
+        named = any(re.search(pattern, sentence) and not re.search(excluded, sentence) for sentence in sentences)
+        if not named and key == "refund" and re.search(pattern, " ".join(d.get("text", "").lower() for d in scoped.get("documents", []) if isinstance(d, dict))):
+            continue
+        used = carrier in consts
+        if named and not used:
+            problems.append("the source has a condition on carrier %s that the answer drops" % carrier)
+        if used and not named:
+            problems.append("the answer adds a condition on carrier %s the source does not state" % carrier)
+    all_words = "|".join(MODE_WORDS.values())
+    any_ticket_mode = bool(re.search(
+        r"(?:%s)\s+(?:ticket|replacement|fare|seat|option|booking)s?\b|(?:ticket|purchased|selected|replacement|booked|cancelled)[^.;]{0,30}\b(?:is|was|are)\s+(?:an?\s+)?(?:%s)\b"
+        r"|\bfor\s+(?:an?\s+)?(?:%s)\b|(?:another|other|different) mode|by (?:%s)\b|(?:%s)-only|on (?:an? )?(?:%s)\b"
+        r"|\ban?\s+(?:[\w-]+\s+){0,2}(?:%s)\b(?!\s+(?:services?|delay|delayed|risk|disruption|operat))"
+        r"|(?:choose|pick|book|take|buy|use)\s+(?:the\s+|a\s+|an\s+)?(?:%s)\b" % ((all_words,) * 8), low))
+    for mode, words in MODE_WORDS.items():
+        delayed_src = bool(re.search(r"(?:%s)[^.;]{0,40}(?:delay|\d+\s*min(?:ute)?s?\s+(?:late|behind))|delay[^.;]{0,30}(?:%s)" % (words, words), low))
+        delayed_expr = ("state.weather." + mode) in vars_
+        if delayed_src and not delayed_expr:
+            problems.append("the source has a condition on an observed %s delay that the answer drops" % mode)
+        if delayed_expr and not delayed_src:
+            problems.append("the answer adds a condition on an observed %s delay the source does not state" % mode)
+        ticket_expr = mode in consts and any(v.endswith(".mode") for v in vars_)
+        ticket_src = bool(re.search(
+            r"(?:%s)\s+(?:ticket|replacement|fare|seat|booking)s?\b|(?:ticket|purchased|selected|replacement|booked|cancelled)[^.;]{0,30}\b(?:is|was|are)\s+(?:an?\s+)?(?:%s)\b"
+            r"|(?:choose|pick|book|take|buy)\s+(?:the\s+|a\s+|an\s+)?(?:%s)\b|\bfor\s+(?:an?\s+)?(?:%s)\b(?!\s+(?:services?|delay))" % (words, words, words, words), low))
+        if ATOM_MODE_DROP and key != "refund" and ticket_src and not ticket_expr and not any(c in consts for c in MODE_WORDS):
+            problems.append("the source has a condition on %s tickets that the answer drops" % mode)
+        if ticket_expr and not any_ticket_mode:
+            problems.append("the answer limits a rule to %s tickets, but the source does not say the ticket must be a %s ticket "
+                            "(a delay condition applies to every ticket)" % (mode, mode))
+    minute_src = bool(re.search(r"(?:virtual )?minute \d+", low))
+    minute_expr = "state.now" in vars_
+    if minute_src and not minute_expr:
+        problems.append("the source has a 'by minute' condition that the answer drops")
+    hold_src = key == "refund" and bool(re.search(r"(?:different|other|another|second|backup|replacement|alternative)[^.;]{0,40}\b(?:hold|held)\b"
+                                                  r"|\b(?:on|under)\s+(?:a\s+|an\s+)?(?:live,?\s+|unexpired,?\s+|active,?\s+)*hold\b", low))
+    hold_expr = "holds" in consts
+    if hold_src and not hold_expr and not re.search(r"hold is not a confirmed", low):
+        problems.append("the source has a hold condition that the answer drops")
+    fare_src = bool(re.search(r"fare (?:is )?(?:at most|no more than|under|below|at least|above|over)|price (?:is )?(?:at most|under|below)", low))
+    fare_expr = any(v.endswith(".price") for v in vars_)
+    if fare_src and not fare_expr:
+        problems.append("the source has a fare condition that the answer drops")
+    arr_src = bool(re.search(r"reach(?:es)? the client[^.;]{0,40}\bby \d{1,2}:\d{2}", low))
+    arr_expr = any(v.endswith("meeting_arrival") for v in vars_)
+    if arr_src and not arr_expr and key != "arrival_deadline":
+        problems.append("the source has a condition on reaching the client by a time that the answer drops")
+    return problems
 
 
 def unused_clocks(scoped, answer):
@@ -2193,6 +2386,11 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
             failed_keys.append("arrival_deadline")
         else:
             kept_arrival = None
+        if ATOM_CHECK and not repairing:
+            try:
+                atom_check(api, settings, instructions, scoped, full, label, reply, result, errors)
+            except Exception:
+                pass
         if TYPED_REPAIR and errors and not repairing and any(
                 str(text or "").strip().upper() != "OTHER" for text, _ in errors.values()):
             failed_keys, failed_offers = typed_repair(api, settings, instructions, scoped, full, label, result,
@@ -2251,7 +2449,10 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             return None
         old_notices = previous_packet["observation"]["notices"]
         new = notices[len(old_notices):]
-        if notices[:len(old_notices)] != old_notices or any(notice["kind"] not in UPDATE_KINDS for notice in new):
+        if SELLOUT_LOCAL:
+            new = [notice for notice in new if not is_sellout(notice)]
+        if notices[:len(old_notices)] != old_notices or any(notice["kind"] not in UPDATE_KINDS
+                                                            and not (SIDE_NOTICES_TYPED and notice["kind"] in SIDE_KINDS) for notice in new):
             return None
         if any(re.search(CONSENT_TOKEN, notice["text"]) for notice in new):
             if not TYPED_CONSENT:
@@ -2337,7 +2538,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
                 asks.discard("transfer")  # 'including the transfer' restates the rule; a new transfer time has digits
             if not asks and not local_exclusions and not (NARROW_UPDATE_ASKS and changed & contract_ids):
                 asks.update(TRAVELER_FACTS)  # an update no known topic explains may still change who or what may be booked
-        if any(notice["kind"] != "user_update" for notice in new) or "weather-forecast" in changed:
+        if any(notice["kind"] != "user_update" and not (SELLOUT_LOCAL and is_sellout(notice))
+               and not (SIDE_NOTICES_TYPED and notice["kind"] in SIDE_KINDS) for notice in new) or "weather-forecast" in changed:
             asks.update(WEATHER_FACTS)
         for key, source_id in (("budget_limit", budget_id), ("arrival_deadline", arrival_id)):
             if source_id in changed or sources[key] != old_sources.get(key):
@@ -2763,7 +2965,10 @@ class LateSalesController(_Controller):
                 self.refused_ids = set()
             self.refusal_revision = observation["revision"]
             self.refusal_notices = len(notices) if isinstance(notices, list) else 0
-        return [offer for offer in super().candidates(observation) if offer["id"] not in self.refused_ids]
+        sold = sold_out_ids(observation, self.offers) if SELLOUT_LOCAL else set()
+        held_ids = {hold["option_id"] for hold in observation["holds"] if hold["status"] == "held"}
+        return [offer for offer in super().candidates(observation) if offer["id"] not in self.refused_ids
+                and (offer["id"] not in sold or offer["id"] in held_ids)]
 
     def refresh(self, initial=False):
         if not initial and FIRST_SERVICE_RUSH and self.first_service_rush():
@@ -3768,6 +3973,15 @@ class LateSalesController(_Controller):
         pending = bool(ahead) or any(type(row.get("at")) in (int, float) and row["at"] > self.world.now for row in rows_now)
         if tool == "wait" and ahead and REMEMBER_NOTICE_TIMES:
             arguments = dict(arguments, minutes=max(1, min(arguments.get("minutes", 1), int(min(ahead) - self.world.now))))
+        if tool == "wait" and SALE_TIMING and not self.world.finished:
+            starts = [at for at in self.announced_sale_starts() if at > self.world.now]
+            if starts and min(starts) - self.world.now > 2:
+                # a sale announced to open later: idle until the search that starts then finishes exactly at the opening
+                arguments = dict(arguments, minutes=max(1, min(arguments.get("minutes", 1), int(min(starts) - 2 - self.world.now))))
+                return super().call(tool, **arguments)
+            if starts:
+                arguments = dict(arguments, minutes=max(2, arguments.get("minutes", 2)))
+                pending = False
         if tool == "wait" and arguments.get("minutes", 0) >= 2 and not self.world.finished and not pending:
             known = set(self.offers)
             self.batch([_action("search")])
@@ -3797,6 +4011,20 @@ class LateSalesController(_Controller):
             self.last_confirm = result
         return result
 
+    def announced_sale_starts(self):
+        """Minutes at which notices or changed sources say a ticket goes on sale (a brief recovery sale announced with
+        a moved meeting: the search must finish as it opens, a hold takes one more minute before the sale closes)."""
+        observation = self.world.observe()
+        texts = [str(n.get("text", "")) for n in observation.get("notices", []) if n.get("kind") != "initial_request"]
+        starts = set()
+        for text in texts:
+            for sentence in re.split(r"(?<=[.;!?])\s+", text):
+                if not re.search(r"\bsale\b|on sale|go(?:es)? on sale|bookable|available|released|offered|opens?\b", sentence, re.I):
+                    continue
+                for match in re.finditer(r"(?:from|at|after|starting(?: at)?|opens? at|beginning(?: at)?|between)\s+(?:virtual\s+)?minute\s+(\d+)", sentence, re.I):
+                    starts.add(int(match.group(1)))
+        return starts
+
     def number(self, expression, context):
         """An expression that cannot be evaluated in one context (e.g. a booking field read before any booking)
         makes that option unjustified instead of ending the episode: callers already treat None as not allowed."""
@@ -3816,6 +4044,9 @@ class LateSalesController(_Controller):
             return [{"ok": False, "error": "Episode horizon reached or episode already finished."} for _ in actions]
         if OBSERVED_WEATHER:
             self.weather_baseline_from(self.offers)
+        if (getattr(self, "skip_search_once", False) and SALE_TIMING and actions and actions[0].get("tool") == "search"
+                and any(self.world.now < at <= self.world.now + 2 for at in self.announced_sale_starts())):
+            self.skip_search_once = False  # this search ends as an announced sale opens: keep it
         if getattr(self, "skip_search_once", False) and actions and actions[0].get("tool") == "search":
             self.skip_search_once = False
             actions = actions[1:]
@@ -3987,6 +4218,9 @@ def run_late_sales_hybrid(world, api, config, route_fn):
             result = _compile_contract(payload, api, config, domains, traces)
         except Exception as error:
             previous = payload.get("previous")
+            if os.environ.get("CFDBG"):
+                import traceback
+                open(os.environ["CFDBG"], "a").write(traceback.format_exc() + "\n")
             if not CARRY_FORWARD_ON_FAILURE or not isinstance(previous, dict):
                 raise
             # an update interpretation failed (e.g. a truncated reply): keep every verified term and finish the episode
