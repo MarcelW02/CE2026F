@@ -14,12 +14,11 @@ import re
 from types import SimpleNamespace
 
 # Reasoning effort for full interpretation calls (scoped calls keep config.EFFORT).
-# "medium" on full calls recovered team-contributed Basic cases (Diana's 66da34c) and
-# pairs with compact_full_request: smaller payloads, still enough reasoning on unseen wording.
+# Full calls use compact_full_request: smaller payloads, still enough reasoning on unseen wording.
 # None would keep config.EFFORT (low) on the first full call; repairs use REPAIR_CALL_EFFORT.
-FULL_CALL_EFFORT = None   # was "medium": a medium full call cost ~2.7x a low one (official efficiency 3.5/10)
+FULL_CALL_EFFORT = None   # a medium full call costs about 2.7x a low one
 REPAIR_CALL_EFFORT = None
-SECOND_REPAIR_EFFORT = None  # was "medium" for the last validator repair
+SECOND_REPAIR_EFFORT = None  # None keeps config.EFFORT for the last validator repair
 
 # Expression-schema names almost unused in recorded outputs; pruning them shrinks the full-call schema.
 UNUSED_FIELDS = ("held_at", "confirmed_at", "status", "change_policy", "cancel_fee_usd", "available_from", ".id")
@@ -1640,6 +1639,7 @@ _prepare()
 
 # ---- typed request: the model names a form and fills its slots; build() turns that into the executable expression ----
 TYPED_CALLS = True
+TYPED_FIRST_EFFORT = "none"  # typed calls (not repairs) without hidden reasoning: output tokens cost 5x input
 TYPED_INTRO = (
     "Pick ONE form per key and fill its slots from the current sources: `ID | value | value ...` in the slot order listed. "
     "Clock times as HH:MM, amounts and minutes as numbers, modes flight/train/coach. Write OTHER only if no form fits: a different deadline or ceiling for one mode is still A4 or B7, and a deadline that also depends on the fare is A3 or A5. A refund that depends on whether any other ticket is held is R11. "
@@ -1961,6 +1961,82 @@ def read_fare_threshold(scoped, key):
             "then": parse_value(rule[2]), "else": parse_value(default[1])}
 
 
+GROUP_FIX = True  # refund-group coverage slips (misspelled, merged or repeated ids, a missing ticket) are fixed locally
+                  # or with the cheap typed repair; before, they sent the whole packet to the full interpreter
+
+
+def _id_key(identifier):
+    return re.sub(r"[^a-z0-9]", "", str(identifier).lower())
+
+
+def _near(a, b, limit=2):
+    """True when the edit distance of a and b is at most limit."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1] <= limit
+
+
+def resolve_offer_id(identifier, offered):
+    """The offered ids a written id stands for: itself, one unique near spelling, or the ids two merged ids name."""
+    if identifier in offered:
+        return [identifier]
+    key = _id_key(identifier)
+    if not key:
+        return []
+    same = [i for i in offered if _id_key(i) == key]
+    if len(same) == 1:
+        return same
+    near = [i for i in offered if _near(_id_key(i), key)]
+    if len(near) == 1:
+        return near
+    parts = [i for i in offered if _id_key(i) and _id_key(i) in key]
+    if len(parts) >= 2 and abs(sum(len(_id_key(i)) for i in parts) - len(key)) <= 1:
+        return parts
+    return []
+
+
+def clean_refund_groups(groups, offered, term="term"):
+    """Each offered id once: written ids resolved to offered ids, a repeat with the same term dropped, an id given two
+    different terms left out (it is asked again). Unresolvable ids are dropped; missing ids are reported by the caller."""
+    first, conflicts, cleaned = {}, set(), []
+    for group in groups or []:
+        if not isinstance(group, dict):
+            continue
+        text = json.dumps(group.get(term), sort_keys=True)
+        ids = []
+        for written in group.get("offer_ids") or []:
+            for identifier in resolve_offer_id(written, offered):
+                if identifier in first:
+                    if first[identifier] != text:
+                        conflicts.add(identifier)
+                    continue
+                first[identifier] = text
+                ids.append(identifier)
+        if ids:
+            cleaned.append(dict(group, offer_ids=ids))
+    cleaned = [dict(group, offer_ids=[i for i in group["offer_ids"] if i not in conflicts]) for group in cleaned]
+    return [group for group in cleaned if group["offer_ids"]]
+
+
+RISKY_WORDS = re.compile(r"\b(unless|only if|except(?:ion)?|withdrawn|concession|priority|instead)\b", re.IGNORECASE)
+
+
+def risky_sources(scoped, expression_keys):
+    """True when a requested contract source states a conditional rule: the no-reasoning first call misreads those."""
+    sources = (scoped.get("observation") or {}).get("operational_sources") or {}
+    wanted = {(sources.get(key) or {}).get("id") for key in ("budget_limit", "arrival_deadline") if key in expression_keys}
+    if "refund_groups" in expression_keys:
+        wanted |= {(offer.get("refund_contract_source") or {}).get("id") for offer in scoped.get("offers", [])}
+        wanted |= {doc.get("id") for doc in scoped.get("documents", []) if "fare" in str(doc.get("id", ""))}
+    return any(RISKY_WORDS.search(doc.get("text", "")) for doc in scoped.get("documents", [])
+               if isinstance(doc, dict) and doc.get("id") in wanted)
+
+
 def typed_response(api, settings, instructions, scoped, expression_keys, fact_keys, full, label, repairing=False, hint=""):
     """One typed call for the requested keys; None when it cannot be used (the caller then asks the native way)."""
     if not TYPED_CALLS:
@@ -1975,7 +2051,9 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
         scoped = dict(scoped, observation=observation)
     if COMPACT_FARES:
         scoped = compact_fare_documents(scoped)
-    reply = api.json(settings, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
+    first = dict(settings, effort=TYPED_FIRST_EFFORT) if (TYPED_FIRST_EFFORT and not repairing and isinstance(settings, dict)
+                                                          and not risky_sources(scoped, expression_keys)) else settings
+    reply = api.json(first, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
                      label)
     if CHECK_CLOCKS and "arrival_deadline" in expression_keys and not repairing:
         try:
@@ -2015,7 +2093,8 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                         print("TYPED PART FAIL", label, key, repr(error)[:160], json.dumps(reply.get(key))[:200])
         if "refund_groups" in expression_keys:
             result["refund_groups"], covered = [], set()
-            for group in reply["refund_groups"]:
+            offered = [offer["id"] for offer in scoped.get("offers", [])]
+            for group in (clean_refund_groups(reply["refund_groups"], offered) if GROUP_FIX else reply["refund_groups"]):
                 ids = list(group["offer_ids"])
                 try:
                     result["refund_groups"].append({"offer_ids": ids, "retained": build(group["term"], True)})
@@ -2027,6 +2106,10 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                         print("TYPED PART FAIL", label, ids, repr(error)[:160], json.dumps(group.get("term"))[:200])
             failed_offers += [offer["id"] for offer in scoped.get("offers", [])
                               if offer["id"] not in covered and offer["id"] not in failed_offers]
+            missing = [identifier for identifier in failed_offers if identifier not in covered
+                       and not any(identifier in key for key in errors if isinstance(key, tuple))]
+            if GROUP_FIX and missing:
+                errors[tuple(missing)] = ("(not listed)", "these tickets are in no group; give each its refund term")
         if "facts" in reply:
             result["facts"] = reply["facts"]
         if (FOREIGN_CLOCK_CHECK and not repairing and "arrival_deadline" in result and "arrival_deadline" not in errors
@@ -2296,6 +2379,8 @@ def compile_partially(api, settings, instructions, payload, label, previous_pack
             response = dict(kept)
             response.update({k: v for k, v in again.items() if k != "refund_groups"})
             response["refund_groups"] = list(kept.get("refund_groups", [])) + list(again.get("refund_groups", []))
+            if GROUP_FIX:
+                response["refund_groups"] = clean_refund_groups(response["refund_groups"], list(pending_ids), "retained")
             if "facts" in again:
                 response["facts"] = again["facts"]
         contract.update({key: response[key] for key in ("budget_limit", "arrival_deadline") if key in response})
@@ -2455,7 +2540,7 @@ class RetryIncomplete:
             return self.api.json(settings, instructions, payload, schema, label)
         except ResponseFailure:
             if RUNAWAY_RETRY_EFFORT and isinstance(settings, dict) and settings.get("effort") == "low":
-                # The same effort tends to run away again (two 4096-token failures in one private case); the retry
+                # The same effort tends to run away again (a reply can hit the 4096-token limit twice); the retry
                 # answers without the reasoning budget, which is still better than losing the update.
                 settings = dict(settings, effort=RUNAWAY_RETRY_EFFORT)
             return self.api.json(settings, instructions, payload, schema, dict(label, attempt="retry_incomplete"))
@@ -2699,7 +2784,7 @@ class LateSalesController(_Controller):
     def apply_observed_weather(self):
         """The world moves every exposed ticket of a mode by the realized delay of that mode. Measure it from tickets first
         seen before any operating report and use it instead of the model's reading, which can miss or misstate the
-        report (TA: confirmed outbound late, live backup unused, spending rules evaluated with a wrong delay)."""
+        report (confirmed outbound late, live backup unused, spending rules evaluated with a wrong delay)."""
         observation = self.world.observe()
         reports = [n["at"] for n in observation.get("notices", []) if n.get("kind") == "weather_update"]
         if not reports:
@@ -2790,7 +2875,7 @@ class LateSalesController(_Controller):
     def one_batch_switch(self, observation, booking, hold, offer, scenario, delay, now):
         """The live backup hold expires before cancel (2) -> confirm (2) could finish, but after now + 2. Cancel and
         confirm in one batch: both start now, the cancel completes first (input order at a tie), the confirmation two
-        minutes later than now, while the hold is still live (TA: live backup unused after a delay report). The switch is
+        minutes later than now, while the hold is still live (a live backup left unused after a delay report). The switch is
         checked exactly as an ordinary one (spending, refund at cancel time, arrival), only without the expiry margin."""
         relaxed = _copy.deepcopy(observation)
         for row in relaxed["holds"]:
@@ -2926,7 +3011,7 @@ class LateSalesController(_Controller):
         return dict(observation, hotel_fee=0) if getattr(self, "pending_claim", None) else observation
 
     def switch_audit(self, observation, booking):
-        """Trace only (TA request): when the booking no longer qualifies, log for each live hold and each offer on sale the
+        """Trace only: when the booking no longer qualifies, log for each live hold and each offer on sale the
         expected retained fee, the spend after cancellation, the spending limit and the arrival at the confirmation."""
         now = observation["virtual_minute"]
         key = (now, booking["id"])
@@ -3160,7 +3245,7 @@ class LateSalesController(_Controller):
 
     def anticipated_expiry(self, observation):
         """A hold placed now expires hold_duration later, not at the horizon: hedges that relied on a never-expiring
-        hold predicted switches that the expiry blocked (TA replays)."""
+        hold predicted switches that the expiry blocked (replays)."""
         if not REALISTIC_HOLD_EXPIRY:
             return observation["horizon"]
         return min(self.world.now + 1 + self.hold_duration(), observation["horizon"])
@@ -3846,3 +3931,150 @@ def run_late_sales_hybrid(world, api, config, route_fn):
                   purchased_refund_evidence=_copy.deepcopy(controller.booked_evidence))
     return dict(traces=traces, working_memory=memory,
                 context=dict(architecture=config["architecture"], source_versions=seen_versions))
+
+
+# ---- second hold while waiting for an operating notice ----
+SECOND_NOTICE_HOLD = True
+SECOND_HOLD_CHECK_DELAYS = (5, 10, 15, 20, 25, 30, 35, 45, 60, 90, 120)
+
+
+class SecondHoldController(LateSalesController):
+    def notice_hold(self, observation):
+        self._preparing = True
+        try:
+            waiting = super().notice_hold(observation)
+        finally:
+            self._preparing = False
+        if SECOND_NOTICE_HOLD and not self.world.finished:
+            try:
+                offer = self.second_notice_hold()
+                if offer is not None:
+                    result = self.call("hold", id=offer["id"])
+                    self.trace.append(dict(kind="second_notice_hold", at=self.world.now, option_id=offer["id"],
+                                           result=_copy.deepcopy(result)))
+            except Exception:
+                pass
+        return waiting
+
+    def prepare(self, observation, booking):
+        self._preparing = True
+        try:
+            return super().prepare(observation, booking)
+        finally:
+            self._preparing = False
+
+    def batch(self, actions):
+        # The backup (from prepare or the notice hold) is usually held at the last minute of its sale; a second option
+        # closing at the same time must be held in the same batch, so it is chosen as if that backup were already held.
+        if (SECOND_NOTICE_HOLD and getattr(self, "_preparing", False) and actions
+                and all(action.get("tool") == "hold" for action in actions)):
+            offer = None
+            try:
+                offer = self.second_notice_hold(pending=[action["arguments"]["id"] for action in actions])
+            except Exception:
+                offer = None
+            if offer is not None:
+                results = super().batch(list(actions) + [_action("hold", id=offer["id"])])
+                self.trace.append(dict(kind="second_notice_hold", at=self.world.now, option_id=offer["id"],
+                                       result=_copy.deepcopy(results[-1])))
+                return results[:len(actions)]
+        return super().batch(actions)
+
+    def second_notice_hold(self, pending=()):
+        """While waiting for the notice on the booked mode, consider that only the booked mode is delayed. Keep the
+        backup already held and also hold an option whose sale closes before the notice when both deposits fit the
+        current ceiling and, after cancelling the booking, it is an on-time switch that is cheaper than the backup.
+        Returns the option to hold, or None."""
+        observation = _copy.deepcopy(self.planning_view(self.world.observe()))
+        now = observation["virtual_minute"]
+        for identifier in pending:
+            offer = self.offers.get(identifier)
+            if offer is None or any(h.get("status") == "held" and h.get("option_id") == identifier for h in observation["holds"]):
+                continue
+            fee = offer.get("hold_fee_usd", 0)
+            observation["net_transport_spend_usd"] += fee
+            observation["uncredited_hold_deposits_usd"] = observation.get("uncredited_hold_deposits_usd", 0) + fee
+            observation["holds"].append(dict(offer, id="pending-hold-" + identifier, option_id=identifier, held_at=now + 1,
+                                             expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee,
+                                             status="held"))
+        booking = self.active(observation)
+        if booking is None or self.program is None:
+            return None
+        mode = booking.get("mode") or (self.offers.get(booking.get("option_id")) or {}).get("mode")
+        rows = [row for row in (self.facts.get("forecasts") or []) if row.get("mode") == mode
+                and type(row.get("at")) in (int, float) and row["at"] > now]
+        if not rows:
+            return None
+        when = max(row["at"] for row in rows)
+        backups = [hold for hold in observation["holds"] if hold.get("status") == "held"
+                   and hold.get("option_id") != booking.get("option_id") and hold.get("expires_at", 0) > when + 2
+                   and hold.get("option_id") in self.offers]
+        if not backups:
+            return None
+        announced = {row["delay"] for row in rows if type(row.get("delay")) in (int, float)} | {SEVERE_DELAY}
+        # the switch is judged at the announced outcomes; the extra deposit must also not take away a switch that
+        # works without it at any other size of the actual delay
+        checked = sorted(announced | set(SECOND_HOLD_CHECK_DELAYS))
+        later = [offer for offer in self.candidates(observation) if offer["id"] != booking.get("option_id")
+                 and offer["expires_at"] > when + 3]
+        alternatives = [self.offers[hold["option_id"]] for hold in backups] + later
+        base_view = _copy.deepcopy(observation)
+        base_view["virtual_minute"] = when
+
+        def cheapest(view, offers, scenario):
+            costs = []
+            for option in offers:
+                try:
+                    plan = self.purchase_plan(view, option, booking, weather=scenario, at=when + 2)
+                except Exception:
+                    plan = None
+                if plan is not None:
+                    costs.append(plan["expense"])
+            return min(costs) if costs else None
+
+        scenarios = []
+        for delay in checked:
+            scenario = dict(self.facts["weather"])
+            scenario[mode] = max(scenario.get(mode, 0), delay)   # only the booked mode is delayed
+            if self.keep_valid(observation, booking, weather=scenario, at=when + 2):
+                continue
+            scenarios.append((scenario, delay in announced, cheapest(base_view, alternatives, scenario)))
+        if not any(announced_ for _, announced_, _ in scenarios):
+            return None
+        spend = observation["net_transport_spend_usd"] + observation["hotel_fee"]
+        held_ids = {hold.get("option_id") for hold in observation["holds"] if hold.get("status") == "held"}
+        best = None
+        for offer in self.candidates(observation):
+            if offer["id"] == booking.get("option_id") or offer["id"] in held_ids or offer["id"] in pending:
+                continue
+            if not now + 1 < offer["expires_at"] <= when + 1:
+                continue   # still on sale after the notice: it can be bought then
+            fee = offer.get("hold_fee_usd", 0)
+            limit = self.number(self.program["budget_limit"], self.context(observation, offer, at=now + 1))
+            if limit is None or spend + fee > limit:
+                continue   # both deposits must fit the current ceiling
+            imagined = _copy.deepcopy(base_view)
+            imagined["net_transport_spend_usd"] += fee
+            imagined["uncredited_hold_deposits_usd"] = imagined.get("uncredited_hold_deposits_usd", 0) + fee
+            imagined["holds"].append(dict(offer, id="anticipated-hold", option_id=offer["id"], held_at=now + 1,
+                                          expires_at=self.anticipated_expiry(observation), deposit_paid_usd=fee, status="held"))
+            gains = 0
+            saving = 0
+            harmful = False
+            for scenario, announced_, before in scenarios:
+                after = cheapest(imagined, alternatives + [offer], scenario)
+                if before is not None and after is None:
+                    harmful = True
+                    break
+                if announced_ and after is not None and (before is None or after < before):
+                    gains += 1
+                    saving += (before - after) if before is not None else 0
+            if harmful or not gains:
+                continue
+            key = (-gains, -saving, fee, offer["price"])
+            if best is None or key < best[0]:
+                best = (key, offer)
+        return None if best is None else best[1]
+
+
+LateSalesController = SecondHoldController
