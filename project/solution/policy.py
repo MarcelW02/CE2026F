@@ -923,6 +923,8 @@ def tolerant_amendment(key, text):
 """Typed contract forms: the model names a form and fills its slots; code builds the executable expression."""
 
 FORM_SKELETONS = json.loads('{"A1":{"$":0},"A2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}}],"op":"or"},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"A3":{"else":{"$":4},"op":"if","then":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"var":"candidate.price"},"op":"gt","right":{"$":1}}},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A4":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"A5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.price"},"op":"le","right":{"$":1}}],"op":"and"}},"B1":{"$":0},"B2":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"B3":{"else":{"else":{"$":8},"op":"if","then":{"$":7},"when":{"left":{"wvar":5},"op":"ge","right":{"$":6}}},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"wvar":2},"op":"ge","right":{"$":3}}],"op":"and"}},"B4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"candidate.step_free"},"op":"eq","right":true},{"left":{"var":"candidate.meeting_arrival"},"op":"le","right":{"$":1}},{"left":{"var":"state.retained_fees"},"op":"le","right":{"$":2}}],"op":"and"}},"B5":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"B6":{"args":[{"$":0},{"args":[{"$":1},{"default":{"$":4},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"args":[{"left":{"var":"item.step_free"},"op":"eq","right":true},{"left":{"var":"item.carrier"},"op":"ne","right":{"$":2}},{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"add"}],"op":"min"},"B7":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":0}}},"B8":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"args":[{"op":"exists","pool":"offers","where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}}},{"left":{"var":"candidate.mode"},"op":"eq","right":{"$":1}},{"left":{"var":"candidate.price"},"op":"le","right":{"args":[{"default":{"$":3},"op":"minimum","pool":"offers","value":{"var":"item.price"},"where":{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}}},{"$":4}],"op":"add"}}],"op":"and"}},"B9":{"else":{"$":3},"op":"if","then":{"args":[{"$":2},{"var":"state.total_refunds"}],"op":"add"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R1":{"$":0},"R10":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":0}},{"left":{"var":"item.price"},"op":"le","right":{"$":1}}],"op":"and"}}},"R11":{"else":{"$":1},"op":"if","then":{"$":0},"when":{"op":"exists","pool":"holds","where":{"left":{"var":"item.option_id"},"op":"ne","right":{"var":"booking.option_id"}}}},"R2":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"var":"booking.mode"},"op":"eq","right":{"$":0}},{"left":{"var":"booking.weather_exposed"},"op":"eq","right":true},{"args":[{"left":{"wvar":1},"op":"ge","right":{"$":2}},{"left":{"var":"state.now"},"op":"le","right":{"$":3}}],"op":"and"}],"op":"and"}},"R3":{"else":{"$":2},"op":"if","then":{"$":1},"when":{"left":{"var":"state.now"},"op":"le","right":{"$":0}}},"R4":{"else":{"$":4},"op":"if","then":{"$":3},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"left":{"var":"state.now"},"op":"le","right":{"$":2}}],"op":"and"}},"R5":{"else":{"$":3},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R6":{"else":{"$":5},"op":"if","then":{"$":4},"when":{"args":[{"left":{"wvar":0},"op":"ge","right":{"$":1}},{"op":"exists","pool":"holds","where":{"args":[{"left":{"var":"item.meeting_arrival"},"op":"le","right":{"$":2}},{"left":{"var":"item.price"},"op":"le","right":{"$":3}}],"op":"and"}}],"op":"and"}},"R7":{"else":{"else":{"$":6},"op":"if","then":{"$":5},"when":{"left":{"wvar":3},"op":"ge","right":{"$":4}}},"op":"if","then":{"$":2},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}},"R8":{"args":[{"$":0},{"args":[{"$":1},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"R9":{"else":{"$":4},"op":"if","then":{"args":[{"$":2},{"args":[{"$":3},{"var":"state.uncredited_hold_deposits"}],"op":"sub"}],"op":"max"},"when":{"left":{"wvar":0},"op":"ge","right":{"$":1}}}}')
+FORM_SKELETONS["B11"] = {"op": "if", "when": {"op": "and", "args": [{"op": "ge", "left": {"wvar": 0}, "right": {"$": 1}},
+                         {"op": "eq", "left": {"var": "candidate.carrier"}, "right": {"$": 2}}]}, "then": {"$": 3}, "else": {"$": 4}}
 FORM_SKELETONS["B10"] = {"args": [{"$": 0}, {"args": [{"$": 1}, {"default": {"$": 4}, "op": "minimum", "pool": "offers", "value": {"var": "item.price"}, "where": {"args": [{"left": {"var": "item.mode"}, "op": "eq", "right": {"$": 2}}, {"left": {"var": "item.meeting_arrival"}, "op": "le", "right": {"$": 3}}], "op": "and"}}], "op": "add"}], "op": "min"}
 
 # id: (slot names, meaning). Slots are listed in the order the values must be written.
@@ -937,6 +939,7 @@ FORMS = {
  "B7": ("mode,then,else", "then if the purchased ticket is mode else else"),
  "B8": ("clock,mode,margin,then,else", "then for a mode ticket priced <= margin above the cheapest offered ticket reaching the client by clock (one must exist); else else"),
  "B9": ("mode,delay,base,else", "base + refunds credited so far if delay[mode]>=delay else else"),
+ "B11": ("mode,delay,carrier,then,else", "then only for a ticket by carrier once delay[mode]>=delay (a confirmed delay without a size is 1); every other ticket, and before that, else"),
  "A1": ("clock", "flat arrival time"),
  "A2": ("mode1,mode2,mode3,delay,later,normal", "later for mode1 or mode2 tickets if delay[mode3]>=delay; else normal"),
  "A3": ("mode,price,above,atmost,other", "THREE deadlines: mode tickets get above if fare>price else atmost; every other mode: other"),
@@ -1723,13 +1726,57 @@ def typed_intro(expression_keys):
     return text.strip()
 
 
-def typed_instructions(instructions, expression_keys, fact_keys):
+GATE_FORMS = True  # list only the forms and guidance whose subject (reference fares, holds, purchase time ...) the sources mention
+GATES = (
+    # (pattern over the current sources and notices, intro pieces it guards, forms it guards)
+    (r"cheapest|lowest|comparison|reference|premium|compar", (
+        "A comparison or reference fare is CHEAPEST(filters; default) with its eligibility filters "
+        "(mode=train, stepfree, carrier != Aster, arrival <= 10:45); 'plus a premium, up to a cap' is min(cap, CHEAPEST(...) + premium); ",
+        ", and an amount may be the cheapest offered ticket: CHEAPEST(mode=train, arrival<=10:45; 150) = its fare, or 150 when none qualifies"),
+     ("B6", "B8", "B10")),
+    (r"\bhold|\bheld\b", (
+        "A refund that depends on whether any other ticket is held is R11. ",
+        "A hold filter may compare with the cancelled ticket: HOLD(carrier != booking.carrier), HOLD(mode = booking.mode). ",
+        ", and HOLD(arrival<=10:15, fare<=120, other) for a live hold (other = on a different ticket)",
+        "A pool test: HOLD(filters) for a live hold, HOLD(option != booking.option, ...) for a hold on a different ticket, OFFER(filters) for a ticket currently offered. "),
+     ("R6", "R10", "R11")),
+    (r"purchas|bought|\bbooked\b|after (?:the )?(?:confirm|booking)|since (?:the )?(?:confirm|booking)", (
+        "A purchase-time rule is a difference: `now - booked <= 6`. ",), ()),
+    (r"\bboth\b|\band\b[^.]{0,60}\b(?:flight|train|rail|coach|bus|air)", (), ("B3",)),
+    (r"step", (), ("B4",)),
+    (r"minute \d|\bby \d{1,2}\b|virtual", (), ("B5",)),
+    (r"refund|credit", (), ("B9",)),
+)
+
+
+def gated(scoped):
+    """(intro pieces to drop, forms to drop) for the current sources; nothing is dropped without sources."""
+    if not GATE_FORMS or not isinstance(scoped, dict):
+        return (), ()
+    texts = [str(doc.get("text", "")) for doc in scoped.get("documents", []) or [] if isinstance(doc, dict)]
+    texts += [str(n.get("text", "")) for n in ((scoped.get("observation") or {}).get("notices") or []) if isinstance(n, dict)]
+    text = " ".join(texts)
+    if not text.strip():
+        return (), ()
+    pieces, forms = [], []
+    for pattern, guarded, guarded_forms in GATES:
+        if not re.search(pattern, text, re.I):
+            pieces += list(guarded)
+            forms += list(guarded_forms)
+    return tuple(pieces), tuple(forms)
+
+
+def typed_instructions(instructions, expression_keys, fact_keys, scoped=None):
     intro = typed_intro(expression_keys) or ("Return the requested facts from the current sources. Amendments change only "
                                              "what they state; keep every other fact.")
+    drop_pieces, drop_forms = gated(scoped)
+    for piece in drop_pieces:
+        intro = intro.replace(piece, "")
     parts = [intro]
     for prefix, key in (("B", "budget_limit"), ("A", "arrival_deadline"), ("R", "refund_groups")):
         if key in expression_keys:
-            parts.append(TYPED_TITLES[prefix] + ":\n" + typed_form_lines(prefix))
+            lines = [line for line in typed_form_lines(prefix).split("\n") if line.split("(", 1)[0] not in drop_forms]
+            parts.append(TYPED_TITLES[prefix] + ":\n" + "\n".join(lines))
     if "refund_groups" in expression_keys:
         parts.append("refund_groups: list of {offer_ids, term}; every listed offer exactly once; group offers only when their terms are identical.")
     if fact_keys:
@@ -1917,6 +1964,29 @@ def unused_clocks(scoped, answer):
     return ["%02d:%02d" % divmod(minute, 60) for minute in sorted(wanted - values)]
 
 
+SAFE_PREFERENCE_SWITCH = True  # no switch from a valid ticket into an exposed preferred one that a pending forecast would make late
+TYPED_EFFORT = None  # (Louisa: TYPED_FIRST_EFFORT decides; was "none" for every typed call)
+# typed calls answer without a reasoning budget; repairs and regular calls keep config.EFFORT
+COMPACT_OFFERS = True  # typed calls: one short line per ticket, and no ticket list when no refund group is asked
+
+
+def compact_offers(scoped, needed):
+    if not needed:
+        return dict(scoped, offers=[])
+    rows = []
+    for offer in scoped["offers"]:
+        if not isinstance(offer, dict) or "id" not in offer:
+            return scoped
+        arrival = offer.get("arrival_minute")
+        clock = "%02d:%02d" % divmod(int(arrival), 60) if type(arrival) in (int, float) else "?"
+        rows.append("%s: %s %s, fare %s, terminal arrival %s, %s, %s, %s fare, cancel fee %s, hold fee %s" % (
+            offer["id"], offer.get("carrier", "?"), offer.get("mode", "?"), offer.get("price", "?"), clock,
+            "step-free" if offer.get("step_free") else "not step-free",
+            "weather-exposed" if offer.get("weather_exposed") else "sheltered",
+            offer.get("change_policy", "?"), offer.get("cancel_fee_usd", "?"), offer.get("hold_fee_usd", 0)))
+    return dict(scoped, offers=rows)
+
+
 def compact_fare_documents(scoped):
     """Collapse per-ticket refund paragraphs that are word for word identical into one 'Tickets a, b, c: ...' line."""
     documents = []
@@ -2053,7 +2123,10 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
         scoped = compact_fare_documents(scoped)
     first = dict(settings, effort=TYPED_FIRST_EFFORT) if (TYPED_FIRST_EFFORT and not repairing and isinstance(settings, dict)
                                                           and not risky_sources(scoped, expression_keys)) else settings
-    reply = api.json(first, typed_instructions(instructions, expression_keys, fact_keys) + hint, scoped, schema,
+    sent = scoped
+    if COMPACT_OFFERS and isinstance(scoped.get("offers"), list):
+        sent = compact_offers(scoped, "refund_groups" in expression_keys)
+    reply = api.json(first, typed_instructions(instructions, expression_keys, fact_keys, scoped) + hint, sent, schema,
                      label)
     if CHECK_CLOCKS and "arrival_deadline" in expression_keys and not repairing:
         try:
@@ -2064,7 +2137,7 @@ def typed_response(api, settings, instructions, scoped, expression_keys, fact_ke
                         "and is A3; A5 has only two). Answer again; only the amended parts may be dropped." % ", ".join(missing))
                 source = (((scoped.get("observation") or {}).get("operational_sources") or {}).get("arrival_deadline") or {}).get("id")
                 narrow = dict(scoped, documents=[doc for doc in scoped.get("documents", []) if doc.get("id") == source], offers=[])
-                again = api.json(settings, typed_instructions(instructions, ["arrival_deadline"], []) + hint, narrow,
+                again = api.json(settings, typed_instructions(instructions, ["arrival_deadline"], [], narrow) + hint, narrow,
                                  typed_schema(["arrival_deadline"], [], full), label)
                 if not unused_clocks(scoped, again.get("arrival_deadline")):
                     reply = dict(reply, arrival_deadline=again["arrival_deadline"])
@@ -3286,6 +3359,20 @@ class LateSalesController(_Controller):
         if booking and self.keep_valid(observation, booking):
             if booking["mode"] == self.facts["preferred"] or not plans or not plans[0]["preferred"]:
                 return None
+            if SAFE_PREFERENCE_SWITCH and not self.weather_robust(plans[0]["option"]):
+                # Leaving a valid ticket for the preferred mode is only worth it when the new ticket also survives every
+                # pending forecast; otherwise a 5-point preference is traded against the 40-point arrival.
+                offer = plans[0]["option"]
+                rows = [row for row in (self.facts.get("forecasts") or []) if row.get("mode") == offer.get("mode")
+                        and type(row.get("at")) in (int, float) and row["at"] > self.world.now]
+                for row in rows:
+                    delay = row["delay"] if type(row.get("delay")) in (int, float) else SEVERE_DELAY
+                    scenario = dict(self.facts["weather"], **{offer["mode"]: max(delay, self.facts["weather"].get(offer["mode"], 0))})
+                    try:
+                        if self.purchase_plan(observation, offer, booking, weather=scenario) is None:
+                            return None
+                    except Exception:
+                        return None
         if plans and booking is None and HEDGE_FIRST_BOOKING and HEDGE_AFFORDABLE_FIRST and self.program is not None and not self.weather_robust(plans[0]["option"]):
             # The slack-first choice may be too dear to also pay the backup hold under the current ceiling (the supplement
             # only applies after the delay is seen); then take the next exposed ticket of the same class that still can.
